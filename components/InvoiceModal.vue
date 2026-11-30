@@ -140,8 +140,38 @@
 
           <template v-if="invoiceStage === 'prepare'">
           <div class="card p-5">
-            <h3 class="text-xs font-bold text-brand-teal uppercase tracking-wide mb-4 border-b border-gray-100 pb-2">Datos fiscales</h3>
-            <div class="grid grid-cols-12 gap-4">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4 border-b border-gray-100 pb-2">
+              <h3 class="text-xs font-bold text-brand-teal uppercase tracking-wide m-0">Datos fiscales</h3>
+              <button
+                v-if="hasSavedCompany && !resetStep"
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 focus-visible:ring-2 focus-visible:ring-red-500 disabled:opacity-50"
+                :disabled="loading || loadingCompany || resettingCompany"
+                @click="resetStep = 1"
+              >
+                <LucideRotateCcw :size="14" /> Borrar datos guardados
+              </button>
+            </div>
+            <div v-if="resetStep" class="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-red-950" role="group" aria-label="Confirmar borrado de datos fiscales">
+              <div class="flex items-start gap-3">
+                <LucideAlertTriangle :size="20" class="shrink-0 text-red-700 mt-0.5" />
+                <div class="min-w-0 flex-1">
+                  <p class="m-0 text-sm font-bold">{{ resetStep === 1 ? '¿Borrar los datos fiscales guardados?' : 'Confirma el borrado definitivo' }}</p>
+                  <p class="mt-1 mb-0 text-sm">{{ resetStep === 1 ? 'Se eliminarán los datos de facturación de este alumno. Sus pagos y facturas emitidas no se eliminarán.' : 'Tendrás que capturar de nuevo los datos fiscales para facturar.' }}</p>
+                  <p v-if="resetStep === 2" class="mt-2 mb-0 text-xs font-semibold break-words">{{ props.student?.nombreCompleto }} · {{ legacyContext.matricula }}</p>
+                  <p v-if="resetError" role="alert" class="mt-2 mb-0 text-sm font-semibold">{{ resetError }}</p>
+                  <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
+                    <button type="button" class="btn btn-ghost" :disabled="resettingCompany" @click="cancelCompanyReset">Cancelar</button>
+                    <button v-if="resetStep === 1" key="continue-reset" type="button" class="btn btn-outline" @click="resetStep = 2">Continuar</button>
+                    <button v-else key="confirm-reset" type="button" class="inline-flex items-center justify-center gap-2 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 focus-visible:ring-2 focus-visible:ring-red-500 disabled:opacity-60" :disabled="resettingCompany" @click="resetCompanyData">
+                      <LucideLoader2 v-if="resettingCompany" :size="14" class="animate-spin" />
+                      {{ resettingCompany ? 'Borrando...' : 'Sí, borrar datos' }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <fieldset :disabled="Boolean(resetStep) || resettingCompany" class="grid grid-cols-12 gap-4 m-0 p-0 border-0 min-w-0">
               <div class="col-span-12 md:col-span-8 form-group mb-0">
                 <label class="form-label">Razón social</label>
                 <input type="text" v-model.trim="form.legal_name" class="input-field" required autocomplete="off">
@@ -187,12 +217,12 @@
                   required
                 >
               </div>
-            </div>
+            </fieldset>
           </div>
 
           <div class="card p-5">
             <h3 class="text-xs font-bold text-brand-campus uppercase tracking-wide mb-4 border-b border-gray-100 pb-2">Alumno</h3>
-            <div class="grid grid-cols-12 gap-4">
+            <fieldset :disabled="Boolean(resetStep) || resettingCompany" class="grid grid-cols-12 gap-4 m-0 p-0 border-0 min-w-0">
               <div class="col-span-12 md:col-span-5 form-group mb-0">
                 <label class="form-label">Alumno</label>
                 <input type="text" v-model.trim="form.nombreCompleto" class="input-field">
@@ -211,7 +241,7 @@
                 <label class="form-label">RVOE</label>
                 <input type="text" v-model.trim="form.autRVOE" class="input-field font-mono">
               </div>
-            </div>
+            </fieldset>
           </div>
 
           <div class="card p-5">
@@ -404,7 +434,7 @@
             <button class="btn btn-ghost" @click="requestClose" type="button" :disabled="emailing">Cerrar</button>
           </template>
           <template v-else-if="invoiceStage === 'prepare'">
-            <button class="btn btn-ghost" @click="requestClose" type="button" :disabled="loading">Cancelar</button>
+            <button class="btn btn-ghost" @click="requestClose" type="button" :disabled="loading || resettingCompany">Cancelar</button>
             <button class="btn btn-primary" @click="openReview" type="button" :disabled="loading || !canReview">Revisar factura</button>
           </template>
           <template v-else>
@@ -464,9 +494,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['close', 'success'])
 
-useModalEscape(() => {
-  if (!loading.value && !emailing.value) emit('close')
-})
+useModalEscape(() => requestClose())
 const { show } = useToast()
 
 useScrollLock()
@@ -474,6 +502,10 @@ useScrollLock()
 const loading = ref(false)
 const retrying = ref(false)
 const loadingCompany = ref(false)
+const hasSavedCompany = ref(false)
+const resetStep = ref(0)
+const resettingCompany = ref(false)
+const resetError = ref('')
 const emailing = ref(false)
 const invoiceStage = ref('prepare')
 const generatedInvoice = ref(null)
@@ -484,8 +516,16 @@ const resultPanelRef = ref(null)
 const submissionErrorRef = ref(null)
 const lastSubmissionStartedAt = ref(0)
 
+const cancelCompanyReset = () => {
+  if (resettingCompany.value) return
+  resetStep.value = 0
+  resetError.value = ''
+}
+
 const requestClose = () => {
-  if (!loading.value && !emailing.value) emit('close')
+  if (loading.value || emailing.value || resettingCompany.value) return
+  if (resetStep.value) return cancelCompanyReset()
+  emit('close')
 }
 
 const normalizeErrorText = (value) => String(value || '').trim()
@@ -579,7 +619,7 @@ const defaultInvoiceUseFor = (taxSystem) => {
   return available[0]?.value || 'S01'
 }
 
-const form = ref({
+const defaultFiscalForm = () => ({
   legal_name: '',
   tax_id: '',
   email: normalizeText(props.student?.correo),
@@ -591,8 +631,9 @@ const form = ref({
   nombreCompleto: props.student?.nombreCompleto || '',
   CURP: normalizeCurpForInvoice(props.student?.curp || props.student?.CURP),
   nivelEducativo: validateNivelEducativo(selectedNivelDefault.value),
-  autRVOE: ''
+  autRVOE: defaultRvoeFor(legacyContext.value.plantel, validateNivelEducativo(selectedNivelDefault.value))
 })
+const form = ref(defaultFiscalForm())
 
 const localDatePart = (value) => {
   const date = value instanceof Date ? value : new Date(value)
@@ -663,7 +704,7 @@ const reviewValidationIssues = computed(() => {
   return issues
 })
 
-const canReview = computed(() => !loadingCompany.value && validationIssues.value.length === 0 && reviewValidationIssues.value.length === 0)
+const canReview = computed(() => !loadingCompany.value && !resetStep.value && !resettingCompany.value && validationIssues.value.length === 0 && reviewValidationIssues.value.length === 0)
 const canSubmit = computed(() => canReview.value)
 
 const scrollModalTop = async () => {
@@ -718,13 +759,42 @@ onMounted(async () => {
   loadingCompany.value = true
   try {
     const res = await $fetch(`${INVOICE_BASE_API_URL}/getCompanyData`, { params: { matricula: legacyContext.value.matricula } })
-    if (res?.success && res?.data) applyCompanyDefaults(res.data)
+    if (res?.success && res?.data) {
+      hasSavedCompany.value = ['legal_name', 'tax_id', 'email', 'zip', 'tax_system', 'nombreAlumno', 'CURP', 'nivelEducativo', 'autRVOE'].some(key => Boolean(normalizeText(res.data[key])))
+      if (hasSavedCompany.value) applyCompanyDefaults(res.data)
+    }
   } catch (e) {
     console.warn('[CFDI UI] No se precargaron los datos fiscales', e)
   } finally {
     loadingCompany.value = false
   }
 })
+
+const resetCompanyData = async () => {
+  if (resetStep.value !== 2 || resettingCompany.value || loading.value || !hasSavedCompany.value || !legacyContext.value.matricula) return
+  resettingCompany.value = true
+  resetError.value = ''
+  try {
+    const res = await $fetch(`${INVOICE_BASE_API_URL}/resetCompanyData`, {
+      method: 'POST',
+      body: { matricula: legacyContext.value.matricula, confirmed: true },
+      retry: 0,
+    })
+    if (res?.success !== true) throw new Error('Borrado no confirmado')
+    const { payment_form, invoiceDate } = form.value
+    form.value = { ...defaultFiscalForm(), payment_form, invoiceDate }
+    hasSavedCompany.value = false
+    submissionError.value = null
+    resetStep.value = 0
+    show('Datos fiscales guardados eliminados.', 'success')
+  } catch (error) {
+    const requestId = error?.data?.data?.requestId
+    resetError.value = 'No se confirmó el borrado. Puedes volver a intentarlo.' + (requestId ? ` Ref. ${requestId}` : '')
+    console.error('[CFDI UI] Borrado de datos fiscales no confirmado', error)
+  } finally {
+    resettingCompany.value = false
+  }
+}
 
 const buildPayload = () => {
   const ctx = legacyContext.value
