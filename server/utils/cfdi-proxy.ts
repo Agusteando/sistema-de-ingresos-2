@@ -607,7 +607,7 @@ const dateInRange = (value: unknown, from: unknown, to: unknown) => {
   return timestamp >= fromTime && timestamp <= toTime
 }
 
-export const listCfdiInvoices = async (queryParams: Record<string, any>) => {
+export const listCfdiInvoices = async (queryParams: Record<string, any>, historicalAccountHint?: unknown) => {
   const testMode = bool(queryParams.test_mode)
   const requestedMatricula = text(queryParams.matricula)
   let requestedTaxId = normalizeTaxId(queryParams.tax_id)
@@ -681,7 +681,10 @@ export const listCfdiInvoices = async (queryParams: Record<string, any>) => {
   } else if (studentAccount) {
     accounts = [studentAccount]
   } else if (requestedTaxId) {
-    accounts = Array.from(candidates.keys())
+    // A reset clears the reusable RFC, but the local invoice index still knows
+    // historical RFCs. Include the retained issuer for student-history refresh.
+    const historicalAccount = accountFromHints({ facturaCon: historicalAccountHint })
+    accounts = Array.from(new Set([...candidates.keys(), ...(historicalAccount ? [historicalAccount] : [])]))
   } else {
     const inferredAccount = accountFromHints({
       matricula: requestedMatricula,

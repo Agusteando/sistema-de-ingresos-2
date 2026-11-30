@@ -652,7 +652,7 @@ const providerInvoiceRows = (response: any) => {
   return []
 }
 
-const providerInvoicesForTaxId = async (taxId: string) => {
+const providerInvoicesForTaxId = async (taxId: string, historicalAccountHint?: string) => {
   const invoices: any[] = []
   const limit = 100
   let page = 1
@@ -665,7 +665,7 @@ const providerInvoicesForTaxId = async (taxId: string) => {
       sort_dir: 'desc',
       page,
       limit,
-    })
+    }, historicalAccountHint)
     if (response?.success === false) throw new Error(text((response as any)?.error || (response as any)?.message) || 'El proveedor rechazó la consulta.')
 
     invoices.push(...providerInvoiceRows(response))
@@ -694,10 +694,12 @@ export const syncStudentInvoices = async (matricula: string) => {
   const profileByTaxId = new Map<string, StudentFiscalProfile>()
   const warnings: string[] = []
   let currentProfileTaxId = ''
+  let historicalAccountHint = ''
 
   try {
     const { data: profileData } = await getCfdiCompanyData(matricula)
     currentProfileTaxId = upper(profileData?.tax_id)
+    historicalAccountHint = upper(profileData?.factura_con)
     if (currentProfileTaxId) {
       taxIdSet.add(currentProfileTaxId)
       profileByTaxId.set(currentProfileTaxId, {
@@ -721,7 +723,7 @@ export const syncStudentInvoices = async (matricula: string) => {
 
   for (const taxId of taxIds) {
     try {
-      const broadRows = await providerInvoicesForTaxId(taxId)
+      const broadRows = await providerInvoicesForTaxId(taxId, taxId !== currentProfileTaxId ? historicalAccountHint : undefined)
       const candidates = new Map<string, any>()
       broadRows.forEach((row) => {
         const id = invoiceIdOf(row)
