@@ -25,5 +25,7 @@ test('existing Bridge identity is campus scoped and bearer is not forwarded', as
     assert.equal(await verifyBridgeMachineGrant({ ...opts, fetchRequest: async () => Response.json({ ok: true, campus: 'PT' }) }), null)
     assert.equal(await verifyBridgeMachineGrant({ ...opts, clientToken: '', fetchRequest: async () => assert.fail('must not call') }), null)
     assert.equal(await verifyBridgeMachineGrant({ ...opts, fetchRequest: async () => new Response(null, { status: 401 }) }), null)
+    await assert.rejects(verifyBridgeMachineGrant({ ...opts, fetchRequest: async () => new Response(null, { status: 503 }) }), { statusCode: 503 })
+    await assert.rejects(verifyBridgeMachineGrant({ ...opts, fetchRequest: async () => { throw new Error('offline') } }), { statusCode: 503 })
   } finally { await rm(root, { recursive: true, force: true }) }
 })
