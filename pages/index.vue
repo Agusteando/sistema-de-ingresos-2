@@ -439,6 +439,7 @@ const { show } = useToast()
 const { openMenu } = useContextMenu()
 const { executeOptimistic } = useOptimisticSync()
 const route = useRoute()
+const localSystemRuntime = String(useRuntimeConfig().public?.localSystemMode || '').trim().toLowerCase() === 'true'
 useHead({ bodyAttrs: { class: 'students-route-active' } })
 const { studentsSyncState, readCachedStudents, writeCachedStudents, setStudentsSyncState } = useStudentsCacheSync()
 const { accountStateSyncState } = useAccountStateCacheSync()
@@ -2535,7 +2536,10 @@ const loadEnrollmentConfig = async ({ refreshStudents = false, refreshKpis = tru
   const refreshToken = beginKpiRefreshScope()
 
   try {
-    const configData = await $fetch('/api/conceptos-config/all', { retry: 0 })
+    const configData = await $fetch('/api/conceptos-config/all', {
+      retry: 0,
+      ...(localSystemRuntime ? { params: { enrollmentOnly: '1' }, timeout: 5000 } : {})
+    })
     parseEnrollmentConfig(configData)
   } catch (e) {
     if (!handleApiSessionError('enrollment-config.load', e, { endpoint: '/api/conceptos-config/all', plantel: currentPlantelKey.value, ciclo: currentCicloKey.value })) {
