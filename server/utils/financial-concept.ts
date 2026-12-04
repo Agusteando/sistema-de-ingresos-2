@@ -1,3 +1,4 @@
+import { requestLocalCentralApi, usesLocalCentralApi } from './local-central-api'
 import { normalizeCicloKey } from '../../shared/utils/ciclo'
 import { isEventualConcept } from '../../shared/utils/conceptEventual'
 import { controlEscolarCentralQuery, getCentralTableColumns } from './control-escolar-central'
@@ -89,8 +90,20 @@ const mapRows = (rows: CatalogConceptRow[], source: FinancialConcept['source']) 
   return map
 }, new Map<number, FinancialConcept>())
 
-const readCentralConcepts = async (ids: number[], ciclo: unknown) => {
+export const readCentralFinancialConcepts = async (ids: number[], ciclo: unknown): Promise<Map<number, FinancialConcept>> => {
   if (!ids.length) return new Map<number, FinancialConcept>()
+
+  if (usesLocalCentralApi()) {
+    // In large reports resolve catalog IDs in bounded batches.
+    const concepts = new Map<number, FinancialConcept>()
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      const rows = await requestLocalCentralApi<FinancialConcept[]>('financialConcepts', {
+        ids: ids.slice(offset, offset + 500), ciclo: normalizeText(ciclo)
+      })
+      for (const row of rows) concepts.set(row.id, row)
+    }
+    return concepts
+  }
 
   const columns = await getCentralTableColumns('conceptos')
   const select = [
@@ -201,7 +214,7 @@ export const loadFinancialConceptMap = async (conceptIds: unknown[], ciclo?: unk
   if (!ids.length) return concepts
 
   try {
-    const central = await readCentralConcepts(ids, ciclo)
+    const central = await readCentralFinancialConcepts(ids, ciclo)
     central.forEach((value, id) => concepts.set(id, value))
   } catch (error: any) {
     console.warn('[FinancialConcept] Central catalog unavailable; using bridge catalog.', {

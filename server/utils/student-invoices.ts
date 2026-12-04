@@ -1,6 +1,7 @@
 import { executeStatementTransaction, query, type SqlStatement } from './db'
 import { normalizeCicloKey } from '../../shared/utils/ciclo'
-import { getCfdiCompanyData, listCfdiInvoices } from './cfdi-proxy'
+import { listCfdiInvoices } from './cfdi-proxy'
+import { getCfdiCompanyData } from './fiscal-company-data'
 
 const text = (value: unknown) => String(value ?? '').trim()
 const upper = (value: unknown) => text(value).toUpperCase()

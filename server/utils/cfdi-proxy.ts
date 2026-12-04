@@ -1,12 +1,11 @@
 import { query } from './db'
-// Fiscal profiles belong to the existing centralized database (casitaiedis),
-// not the selected campus's bridge DB. Reuse its pooled data-only connection.
-import { controlEscolarCentralQuery as queryCompanyData } from './control-escolar-central'
+import {
+  accountFromHints, findFiscalIssuerCandidates, fiscalProfileForMatricula, getCfdiCompanyData,
+  normalizeTaxId, persistCompanyData, type FacturapiAccount
+} from './fiscal-company-data'
 
 const FACTURAPI_BASE_URL = 'https://www.facturapi.io/v2'
 const DEFAULT_TIMEOUT_MS = 60_000
-const IEDIS_PREFIXES = new Set(['PT', 'PM', 'SM', 'ST', 'DM'])
-const IECS_SERIES = new Set(['CM', 'CT'])
 const SUCURSAL_MAP: Record<string, string> = {
   CT: 'CASITA TOLUCA',
   CM: 'CASITA METEPEC',
@@ -19,8 +18,6 @@ const SUCURSAL_MAP: Record<string, string> = {
   ST: 'SECUNDARIA TOLUCA',
 }
 
-type FacturapiAccount = 'IEDIS' | 'IECS' | 'SILVIA'
-
 type ProviderCallOptions = {
   method?: string
   body?: unknown
@@ -31,10 +28,6 @@ type ProviderCallOptions = {
 
 const text = (value: unknown) => String(value ?? '').trim()
 const upper = (value: unknown) => text(value).toUpperCase()
-const normalizeTaxId = (value: unknown) => String(value ?? '')
-  .normalize('NFKC')
-  .replace(/[\p{White_Space}\p{Cf}]+/gu, '')
-  .toUpperCase()
 const bool = (value: unknown) => value === true || ['1', 'true', 'yes', 'si', 'sí'].includes(text(value).toLowerCase())
 
 export const resolveCfdiPath = (pathParam: unknown) => Array.isArray(pathParam)
@@ -62,39 +55,6 @@ const keyFor = (account: FacturapiAccount, testMode = false) => {
     })
   }
   return key
-}
-
-const accountFromHints = ({
-  facturaCon,
-  matricula,
-  series,
-}: {
-  facturaCon?: unknown
-  matricula?: unknown
-  series?: unknown
-}): FacturapiAccount | null => {
-  const explicit = upper(facturaCon)
-  if (explicit === 'IEDIS' || explicit === 'IECS' || explicit === 'SILVIA') return explicit
-
-  const normalizedSeries = upper(series)
-  if (normalizedSeries) return IECS_SERIES.has(normalizedSeries) ? 'IECS' : 'IEDIS'
-
-  const prefix = upper(matricula).slice(0, 2)
-  if (prefix) return IEDIS_PREFIXES.has(prefix) ? 'IEDIS' : 'IECS'
-  return null
-}
-
-const fiscalProfileForMatricula = async (matricula: unknown) => {
-  const normalized = text(matricula)
-  if (!normalized) return null
-  const [profile] = await queryCompanyData<any[]>(
-    `SELECT matricula, tax_id, factura_con
-     FROM company_data
-     WHERE matricula = ?
-     LIMIT 1`,
-    [normalized],
-  )
-  return profile || null
 }
 
 const parseProviderError = async (response: Response) => {
@@ -413,58 +373,6 @@ const normalizeInvoicePayload = (body: any) => {
   return { invoiceData, facturaCon, matricula, testMode }
 }
 
-const persistCompanyData = async (body: any, matricula: string, facturaCon: unknown) => {
-  const companyData = body?.companyData
-  if (!companyData || !matricula) return
-
-  const requiredFields = [
-    'legal_name', 'tax_id', 'email', 'tax_system', 'zip',
-    'nombreCompleto', 'CURP', 'nivelEducativo', 'autRVOE',
-  ]
-  const missing = requiredFields.find((field) => !text(companyData?.[field]))
-  if (missing) {
-    const message = `El campo '${missing}' en companyData es requerido.`
-    throw createError({
-      statusCode: 400,
-      statusMessage: 'Datos fiscales incompletos',
-      message,
-      data: { providerMessage: message },
-    })
-  }
-
-  await queryCompanyData(
-    `INSERT INTO company_data (
-       matricula, legal_name, tax_id, tax_system, email, zip,
-       nombreAlumno, CURP, nivelEducativo, autRVOE, factura_con
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       legal_name = VALUES(legal_name),
-       tax_id = VALUES(tax_id),
-       tax_system = VALUES(tax_system),
-       email = VALUES(email),
-       zip = VALUES(zip),
-       nombreAlumno = VALUES(nombreAlumno),
-       CURP = VALUES(CURP),
-       nivelEducativo = VALUES(nivelEducativo),
-       autRVOE = VALUES(autRVOE),
-       factura_con = VALUES(factura_con),
-       updated_at = CURRENT_TIMESTAMP`,
-    [
-      matricula,
-      text(companyData.legal_name),
-      normalizeTaxId(companyData.tax_id),
-      text(companyData.tax_system),
-      text(companyData.email),
-      text(companyData.zip),
-      text(companyData.nombreCompleto),
-      upper(companyData.CURP),
-      text(companyData.nivelEducativo),
-      text(companyData.autRVOE),
-      upper(facturaCon) || null,
-    ],
-  )
-}
-
 const resolveSeries = (body: any, invoiceData: any, matricula: string, facturaCon: unknown) => {
   const requested = upper(invoiceData?.series)
   const isSaveCompanyFlow = Boolean(body?.companyData && body?.invoiceData)
@@ -574,21 +482,6 @@ const createInvoice = async (body: any) => {
   }
 }
 
-export const getCfdiCompanyData = async (matricula: unknown) => {
-  const normalized = text(matricula)
-  if (!normalized) return { success: true, data: null }
-
-  const [profile] = await queryCompanyData<any[]>(
-    `SELECT matricula, legal_name, tax_id, tax_system, email, zip,
-            nombreAlumno, CURP, nivelEducativo, autRVOE, factura_con
-     FROM company_data
-     WHERE matricula = ?
-     LIMIT 1`,
-    [normalized],
-  )
-  return { success: true, data: profile || null }
-}
-
 const invoiceCancelLabel = (invoice: any) => {
   const status = text(invoice?.status).toLowerCase()
   const cancellation = text(invoice?.cancellation_status || 'none').toLowerCase()
@@ -655,25 +548,8 @@ export const listCfdiInvoices = async (queryParams: Record<string, any>, histori
   const page = Math.max(1, Number.parseInt(text(queryParams.page) || '1', 10) || 1)
   const limit = Math.min(100, Math.max(1, Number.parseInt(text(queryParams.limit) || '50', 10) || 50))
 
-  let companyRows: any[] = []
-  if (requestedTaxId) {
-    companyRows = await queryCompanyData<any[]>(
-      `SELECT DISTINCT matricula, factura_con
-       FROM company_data
-       WHERE UPPER(TRIM(tax_id)) = ?`,
-      [requestedTaxId],
-    )
-  }
-
-  const candidates = new Map<FacturapiAccount, string[]>()
-  companyRows.forEach((row) => {
-    const account = accountFromHints({ facturaCon: row?.factura_con, matricula: row?.matricula })
-    if (!account) return
-    const matriculas = candidates.get(account) || []
-    const matricula = text(row?.matricula)
-    if (matricula && !matriculas.includes(matricula)) matriculas.push(matricula)
-    candidates.set(account, matriculas)
-  })
+  const companyCandidates = requestedTaxId ? await findFiscalIssuerCandidates(requestedTaxId) : []
+  const candidates = new Map(companyCandidates.map(candidate => [candidate.account, candidate.uniqueMatricula]))
 
   let accounts: FacturapiAccount[]
   if (requestedAccount) {
@@ -708,12 +584,8 @@ export const listCfdiInvoices = async (queryParams: Record<string, any>, histori
 
     const response = await providerCall(account, 'invoices', { query: providerQuery, testMode })
     const rows = Array.isArray(response?.data) ? response.data : []
-    const accountCandidates = candidates.get(account) || []
-    // A requested matrícula may share the same RFC with siblings. Never stamp its
-    // matrícula onto an account-wide provider row unless ownership is unambiguous.
-    const fallbackMatricula = requestedTaxId && accountCandidates.length === 1
-      ? accountCandidates[0]
-      : ''
+    // RFC alone does not establish ownership when siblings share the same tax ID.
+    const fallbackMatricula = requestedTaxId ? candidates.get(account) || '' : ''
 
     return rows.map((invoice: any) => ({
       ...invoice,
