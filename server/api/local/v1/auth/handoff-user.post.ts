@@ -15,7 +15,7 @@ export default defineEventHandler(async (event) => {
   const user = await findExternalAuthUserByEmail(email)
   if (!user) return { data: null }
   if (!isSuperAdminRole(user.role) && !parsePlanteles(user.plantel).includes(campus)) {
-    throw createError({ statusCode: 403, message: 'La cuenta no tiene acceso a este plantel.' })
+    return { data: null }
   }
   return { data: {
     role: user.role, plantel: user.plantel,
