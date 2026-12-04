@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 
 export const localCentralPaths = Object.freeze({
   health: '/api/local/v1/health',
+  handoffUser: '/api/local/v1/auth/handoff-user',
   concepts: '/api/local/v1/concepts',
   conceptConfiguration: '/api/local/v1/concept-configuration',
   conceptSearch: '/api/local/v1/concepts/search',
