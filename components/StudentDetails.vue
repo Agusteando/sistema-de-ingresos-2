@@ -610,6 +610,10 @@
                 ></span>
                 Cargando estado de cuenta...
               </div>
+              <div v-else-if="showAccountLoadFailure" class="account-empty timeline-empty">
+                No se pudo cargar el estado de cuenta.
+                <button type="button" @click="loadDebts({ useCache: false })">Reintentar</button>
+              </div>
               <div
                 v-else-if="!debts.length"
                 class="account-empty muted timeline-empty"
@@ -764,6 +768,12 @@
                         ><i></i><i></i><i></i
                       ></span>
                       Cargando estado de cuenta...
+                    </td>
+                  </tr>
+                  <tr v-else-if="showAccountLoadFailure">
+                    <td colspan="7" class="account-empty">
+                      No se pudo cargar el estado de cuenta.
+                      <button type="button" @click="loadDebts({ useCache: false })">Reintentar</button>
                     </td>
                   </tr>
                   <tr v-else-if="!debts.length">
@@ -1858,6 +1868,9 @@ const showBlockingAccountLoader = computed(
   () =>
     loading.value && !hasRenderedAccountState.value && debts.value.length === 0,
 );
+const showAccountLoadFailure = computed(() =>
+  !loading.value && !hasRenderedAccountState.value && accountStateSyncState.value.status === 'failed' && !debts.value.length,
+);
 const accountSyncVisible = computed(
   () =>
     accountStateSyncState.value.status !== "idle" &&
@@ -2203,6 +2216,8 @@ const loadDebts = async (options = {}) => {
   try {
     const res = await $fetch(`/api/students/${props.student.matricula}/debts`, {
       params: { ciclo: cicloKey },
+      retry: 0,
+      timeout: 60000,
     });
     if (
       requestId !== debtsRequestId ||

@@ -3,6 +3,7 @@ import { normalizeCicloKey } from '../../shared/utils/ciclo'
 import { isEventualConcept } from '../../shared/utils/conceptEventual'
 import { controlEscolarCentralQuery, getCentralTableColumns } from './control-escolar-central'
 import { query } from './db'
+import { runAccountCentralRead } from './account-central-read.mjs'
 
 type CatalogConceptRow = {
   id?: unknown
@@ -208,13 +209,15 @@ export const isPlaceholderConceptName = (value: unknown) => {
   return Boolean(differentialMatch && PLACEHOLDER_CONCEPT_NAMES.has(differentialMatch[1]))
 }
 
-export const loadFinancialConceptMap = async (conceptIds: unknown[], ciclo?: unknown) => {
+export const loadFinancialConceptMap = async (conceptIds: unknown[], ciclo?: unknown, options: { accountRead?: boolean } = {}) => {
   const ids = Array.from(new Set(conceptIds.map(toConceptId).filter(Boolean)))
   const concepts = new Map<number, FinancialConcept>()
   if (!ids.length) return concepts
 
   try {
-    const central = await readCentralFinancialConcepts(ids, ciclo)
+    const central = options.accountRead
+      ? await runAccountCentralRead('concepts', () => readCentralFinancialConcepts(ids, ciclo))
+      : await readCentralFinancialConcepts(ids, ciclo)
     central.forEach((value, id) => concepts.set(id, value))
   } catch (error: any) {
     console.warn('[FinancialConcept] Central catalog unavailable; using bridge catalog.', {
