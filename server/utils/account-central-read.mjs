@@ -1,5 +1,5 @@
 /** Bounded, read-only central enrichment for the interactive account view. Never pass writes here. */
-export function createAccountCentralReadGate({ timeoutMs = 1500, cooldownMs = 15000, maxInFlight = 2, now = Date.now, schedule = setTimeout, cancel = clearTimeout } = {}) {
+export function createAccountCentralReadGate({ timeoutMs = 1500, cooldownMs = 15000, maxInFlight = 10, now = Date.now, schedule = setTimeout, cancel = clearTimeout } = {}) {
   const states = new Map();
   const unavailable = (code) => Object.assign(new Error('Central account read unavailable: ' + code), { code });
   return async (key, operation) => {
