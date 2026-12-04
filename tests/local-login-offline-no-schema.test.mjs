@@ -35,9 +35,17 @@ test('valid local users retain financial access without global elevation', () =>
   assert.match(login, /setAuthSessionToken\(event, \{ email, name, role, planteles: plantel, activePlantel: plantel/)
 })
 
-test('local financial startup requests enrollment without waiting for workshop catalogs', () => {
+test('financial startup requests enrollment without waiting for administrative catalogs', () => {
   const page = read('../pages/index.vue')
   const config = read('../server/api/conceptos-config/all.get.ts')
-  assert.match(page, /localSystemRuntime \? \{ params: \{ enrollmentOnly: '1' \}, timeout: 5000 \}/)
-  assert.match(config, /if \(getQuery\(event\)\.enrollmentOnly === '1'\) return payload[\s\S]*readBestTalleresServiciosCatalog\(\)/)
+  assert.match(page, /params: \{ enrollmentOnly: '1' \},\s*\.\.\.\(localSystemRuntime \? \{ timeout: 5000 \} : \{\}\)/)
+  assert.match(config, /if \(getQuery\(event\)\.enrollmentOnly === '1'\) return readEnrollmentOnlyConfigPayload\(\)\s*const payload = await readBestConceptosConfigPayload\(\)/)
+})
+
+test('local enrollment read never calls central; cloud retains best-config fallback', () => {
+  const config = read('../server/utils/conceptos-config.ts')
+  const fastPath = config.slice(config.indexOf('export const readEnrollmentOnlyConfigPayload'), config.indexOf('export const readBestConceptosConfigPayload'))
+  assert.match(fastPath, /if \(isLocalSystemRuntime\(\) && getDbTransport\(\) === 'direct'\) \{\s*return buildConceptosConfigPayload\(await readLocalConceptosConfig\(\)\)\s*\}/)
+  assert.match(fastPath, /return buildConceptosConfigPayload\(await readBestConceptosConfig\(\)\)/)
+  assert.doesNotMatch(fastPath, /readCentralConceptos\(|syncCentralConceptosConfigToBridge\(/)
 })
