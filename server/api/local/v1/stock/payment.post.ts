@@ -32,7 +32,7 @@ const readReceipt = async (campus: string, folio: number, plantel: string, conce
 }
 
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   const body = await readLocalCentralBody(event)
   const { action, key } = body
   if (action !== 'reserve' && action !== 'release' && action !== 'finalize' && action !== 'cancel') throw invalid()
