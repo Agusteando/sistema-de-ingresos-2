@@ -2,7 +2,7 @@ import { readCentralFinancialConcepts } from '../../../../utils/financial-concep
 import { readLocalCentralBody, requireLocalCentralCampus } from '../../../../utils/local-central-api'
 
 export default defineEventHandler(async (event) => {
-  requireLocalCentralCampus(event)
+  await requireLocalCentralCampus(event)
   const { ciclo, ids } = await readLocalCentralBody(event)
   if (typeof ciclo !== 'string' || ciclo.length > 64 || !Array.isArray(ids) ||
       ids.length > 500 || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
