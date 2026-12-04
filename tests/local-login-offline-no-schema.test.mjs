@@ -29,8 +29,8 @@ test('existing authenticated health endpoint uses raw SQL without an implicit sc
   assert.match(health, /const ok = mysqlOk/)
 })
 
-test('valid local users retain financial access without global elevation', () => {
-  assert.match(login, /isSuperAdminRole\(requestedRole\) \? 'ROLE_ADMON,ROLE_CTRL' : \`\$\{requestedRole\},ROLE_ADMON\`/)
+test('local credentials preserve pre-migration roles', () => {
+  assert.match(login, /isSuperAdminRole\(requestedRole\) \? 'ROLE_CTRL' : requestedRole/)
   assert.match(login, /hasFinancialAccessForPlantel\(role, \[plantel\], plantel\)/)
   assert.match(login, /setAuthSessionToken\(event, \{ email, name, role, planteles: plantel, activePlantel: plantel/)
 })
