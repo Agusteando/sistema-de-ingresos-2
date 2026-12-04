@@ -1,4 +1,3 @@
-import { requestLocalCentralApi, usesLocalCentralApi } from './local-central-api'
 import { query, executeStatementTransaction, type SqlStatement } from './db'
 import { controlEscolarCentralQuery, getControlEscolarCentralDb, getCentralTableColumns } from './control-escolar-central'
 import { getTrustedAuthUser, type AuthSessionUser } from './auth-session'
@@ -269,12 +268,7 @@ export const createCentralConcepto = async (input: any, user: AuthSessionUser) =
   return { ok: true, concepto: normalized[0] || { id: newId, concepto: nombre, costo, ciclo_escolar: ciclo, image_url: imageUrl || null } }
 }
 
-export const readCentralConceptosConfig = async (): Promise<{
-  source: string
-  cycles: CycleRow[]
-  mappings: ConceptosConfigRow[]
-}> => {
-  if (usesLocalCentralApi()) return requestLocalCentralApi('conceptConfiguration')
+export const readCentralConceptosConfig = async () => {
   const cycleColumns = await getCentralTableColumns('config_school_cycles')
   const cycleSyncSelect = cycleColumns.has('is_current') ? 'is_current' : '0 AS is_current'
   const cycles = await controlEscolarCentralQuery<CycleRow[]>(
@@ -311,8 +305,7 @@ export const readCentralConceptosConfig = async (): Promise<{
   }
 }
 
-export const readCentralConceptos = async (): Promise<ConceptRow[]> => {
-  if (usesLocalCentralApi()) return requestLocalCentralApi('concepts')
+export const readCentralConceptos = async () => {
   const columns = await getCentralTableColumns('conceptos')
   const imageColumn = imageColumnFor(columns)
   const selectParts = [

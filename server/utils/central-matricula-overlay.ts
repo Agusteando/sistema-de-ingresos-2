@@ -1,4 +1,3 @@
-import { requestLocalCentralApi, usesLocalCentralApi } from './local-central-api'
 import { controlEscolarCentralQuery, getCentralTableColumns } from './control-escolar-central'
 import { toNameDisplayCase } from '../../shared/utils/nameCase'
 
@@ -266,14 +265,10 @@ const normalizeCentralMatriculaOverlay = (
   }
 }
 
-const loadCentralMatriculaSelectExpressions = async (requirePlantel = false) => {
+const loadCentralMatriculaSelectExpressions = async () => {
   const columns = await getCentralTableColumns('matricula')
   if (!columns.has('matricula')) {
     throw createError({ statusCode: 500, message: 'La tabla matricula no tiene columna matricula.' })
-  }
-
-  if (requirePlantel && !columns.has('plantel')) {
-    throw createError({ statusCode: 503, message: 'No se pudo verificar el plantel de matrícula.' })
   }
 
   return MATRICULA_COLUMNS
@@ -287,65 +282,39 @@ const loadCentralMatriculaSelectExpressions = async (requirePlantel = false) => 
     })
 }
 
-// Only campus-machine calls supply a scope. Browser-authorized Central calls
-// keep their current matrícula matching and projection rules.
-const campusPredicate = (planteles: readonly string[] | undefined) =>
-  planteles ? ` AND UPPER(TRIM(plantel)) IN (${planteles.map(() => '?').join(', ')})` : ''
-
-type MatriculaOverlay = ReturnType<typeof normalizeCentralMatriculaOverlay>
-
-export const fetchCentralMatriculaOverlay = async (
-  matricula: string,
-  planteles?: readonly string[]
-): Promise<MatriculaOverlay | null> => {
+export const fetchCentralMatriculaOverlay = async (matricula: string) => {
   const normalizedMatricula = normalizeText(matricula, 64)
   if (!normalizedMatricula) {
     throw createError({ statusCode: 400, message: 'Matrícula requerida.' })
   }
 
-  if (usesLocalCentralApi()) return requestLocalCentralApi('studentOverlay', { matricula: normalizedMatricula })
-  if (planteles && !planteles.length) return null
-  const selectExpressions = await loadCentralMatriculaSelectExpressions(Boolean(planteles))
-  const scope = campusPredicate(planteles)
+  const selectExpressions = await loadCentralMatriculaSelectExpressions()
   const rows = await controlEscolarCentralQuery<any[]>(
-    `SELECT ${selectExpressions.join(', ')} FROM \`matricula\` WHERE UPPER(TRIM(\`matricula\`)) = ?${scope} LIMIT 1`,
-    [normalizedMatricula.toUpperCase(), ...(planteles || [])]
+    `SELECT ${selectExpressions.join(', ')} FROM \`matricula\` WHERE UPPER(TRIM(\`matricula\`)) = ? LIMIT 1`,
+    [normalizedMatricula.toUpperCase()]
   )
   const raw = rows[0] || null
   return raw ? normalizeCentralMatriculaOverlay(raw, { includeRaw: true }) : null
 }
 
-export const fetchCentralMatriculaOverlays = async (
-  matriculas: string[],
-  planteles?: readonly string[]
-): Promise<Map<string, MatriculaOverlay>> => {
+export const fetchCentralMatriculaOverlays = async (matriculas: string[]) => {
   const normalized = Array.from(new Set(
     matriculas
       .map((value) => normalizeText(value, 64))
       .filter(Boolean)
   ))
-  const result = new Map<string, MatriculaOverlay>()
-  if (!normalized.length || (planteles && !planteles.length)) return result
-  if (usesLocalCentralApi()) {
-    for (let offset = 0; offset < normalized.length; offset += 500) {
-      const overlays = await requestLocalCentralApi<MatriculaOverlay[]>('studentOverlays', {
-        matriculas: normalized.slice(offset, offset + 500)
-      })
-      for (const overlay of overlays) result.set(overlay.student.matricula.toUpperCase(), overlay)
-    }
-    return result
-  }
+  if (!normalized.length) return new Map<string, any>()
 
-  const selectExpressions = await loadCentralMatriculaSelectExpressions(Boolean(planteles))
-  const scope = campusPredicate(planteles)
+  const selectExpressions = await loadCentralMatriculaSelectExpressions()
+  const result = new Map<string, any>()
   const batchSize = 250
 
   for (let index = 0; index < normalized.length; index += batchSize) {
     const batch = normalized.slice(index, index + batchSize)
     const placeholders = batch.map(() => '?').join(', ')
     const rows = await controlEscolarCentralQuery<any[]>(
-      `SELECT ${selectExpressions.join(', ')} FROM \`matricula\` WHERE UPPER(TRIM(\`matricula\`)) IN (${placeholders})${scope}`,
-      [...batch.map((matricula) => matricula.toUpperCase()), ...(planteles || [])]
+      `SELECT ${selectExpressions.join(', ')} FROM \`matricula\` WHERE UPPER(TRIM(\`matricula\`)) IN (${placeholders})`,
+      batch.map((matricula) => String(matricula || '').toUpperCase())
     )
     for (const raw of rows) {
       // Bulk financial enrichment only needs the normalized student payload.

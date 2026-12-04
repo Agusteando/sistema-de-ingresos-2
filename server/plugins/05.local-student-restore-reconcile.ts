@@ -1,9 +1,7 @@
-import { requestLocalCentralApi, usesLocalCentralApi } from '../utils/local-central-api'
-import { centralRestoreIsComplete, centralRestoreRequiresReview, type StudentRestoreOutcome } from '../utils/local-central-restore'
-import { reconcileExistingCentralRestore } from '../utils/student-restore-reconciliation'
+import { controlEscolarCentralQuery, getCentralTableColumns } from '../utils/control-escolar-central'
 import { query, getDbTransport } from '../utils/db'
 import { isLocalSystemRuntime } from '../utils/local-system-manager'
-import { clearQueuedStudentRestore, holdQueuedStudentRestore, readQueuedStudentRestores, isCentralTransportFailure } from '../utils/local-student-restore-outbox'
+import { clearQueuedStudentRestore, readQueuedStudentRestores, isCentralTransportFailure } from '../utils/local-student-restore-outbox'
 import { plantelCandidatesForProjectedScope } from '../../shared/utils/grado'
 
 const key = '__auroraLocalRestoreReconciler'
@@ -27,18 +25,40 @@ export default defineNitroPlugin((nitroApp) => {
           }
           const allowed = plantelCandidatesForProjectedScope(pending.plantel)
           if (!allowed.includes(String(local[0].plantel || '').trim().toUpperCase())) continue
-          const { matricula, plantel, requestedAt } = pending
-          const outcome = usesLocalCentralApi()
-            ? await requestLocalCentralApi<StudentRestoreOutcome>('restoreReconciliation', {
-                matricula, plantel, requestedAt, reportedActor: pending.actor, requestId: pending.requestId,
-              })
-            : await reconcileExistingCentralRestore({ matricula, plantel, requestedAt })
-          if (centralRestoreIsComplete(outcome)) {
-            await clearQueuedStudentRestore(matricula, plantel, pending.queueId)
-          } else if (pending.queueId && centralRestoreRequiresReview(outcome)) {
-            await holdQueuedStudentRestore(pending.queueId, outcome)
+          const centralColumns = await getCentralTableColumns('matricula')
+          const revisionColumn = ['updated_at', 'fecha_actualizacion', 'fecha_modificacion'].find(column => centralColumns.has(column))
+          const revisionSelect = revisionColumn ? `, \`${revisionColumn}\` AS revision_at` : ''
+          const rows = await controlEscolarCentralQuery<any[]>(
+            `SELECT matricula, plantel, baja, motivo_baja, categoria_baja, seguimiento_baja${revisionSelect} FROM matricula WHERE UPPER(TRIM(matricula)) = ? LIMIT 1`,
+            [pending.matricula]
+          )
+          const central = rows[0]
+          if (!central || !allowed.includes(String(central.plantel || '').trim().toUpperCase())) {
+            console.warn('[AuroraLocalRestoreOutbox]', { event: 'central-scope-conflict', matricula: pending.matricula })
+            continue
           }
-          console.info('[AuroraLocalRestoreOutbox]', { event: outcome, matricula, plantel })
+          if (Number(central.baja || 0) === 0) {
+            await clearQueuedStudentRestore(pending.matricula, pending.plantel)
+            continue
+          }
+          // If a newer withdrawal was recorded centrally, never revert it.
+          if (revisionColumn && central.revision_at && new Date(central.revision_at).getTime() > new Date(pending.requestedAt).getTime()) {
+            console.warn('[AuroraLocalRestoreOutbox]', { event: 'central-newer-than-intent', matricula: pending.matricula })
+            continue
+          }
+          const revisionGuard = revisionColumn && central.revision_at ? ` AND \`${revisionColumn}\` <=> ?` : ''
+          const changed = await controlEscolarCentralQuery<any>(
+            `UPDATE matricula SET baja = 0, motivo_baja = NULL, categoria_baja = NULL, seguimiento_baja = NULL
+             WHERE UPPER(TRIM(matricula)) = ? AND plantel = ? AND baja = ?
+             AND (motivo_baja <=> ?) AND (categoria_baja <=> ?) AND (seguimiento_baja <=> ?)${revisionGuard}`,
+            [pending.matricula, central.plantel, central.baja, central.motivo_baja ?? null, central.categoria_baja ?? null, central.seguimiento_baja ?? null, ...(revisionGuard ? [central.revision_at] : [])]
+          )
+          if (Number(changed?.affectedRows || 0) !== 1) {
+            console.warn('[AuroraLocalRestoreOutbox]', { event: 'central-concurrent-change', matricula: pending.matricula })
+            continue
+          }
+          await clearQueuedStudentRestore(pending.matricula, pending.plantel)
+          console.info('[AuroraLocalRestoreOutbox]', { event: 'central-reconciled', matricula: pending.matricula, plantel: pending.plantel })
         } catch (error) {
           console.warn('[AuroraLocalRestoreOutbox]', { event: 'retry-pending', matricula: pending.matricula, message: String((error as Error)?.message || error) })
           // Do not retry the rest of the queue against a known disconnected server.

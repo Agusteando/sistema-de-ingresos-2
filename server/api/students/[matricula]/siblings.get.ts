@@ -1,11 +1,27 @@
 import { runWithBridgeAgentId, query } from '../../../utils/db'
-import { requestLocalCentralApi, usesLocalCentralApi } from '../../../utils/local-central-api'
-import { readFinancialSiblingMatches, type FinancialSiblingMatches } from '../../../utils/financial-sibling-matches'
+import { controlEscolarCentralQuery, getCentralTableColumns } from '../../../utils/control-escolar-central'
 import { automaticSchoolCycleKey, normalizeCicloKey } from '../../../../shared/utils/ciclo'
 import { isInProjectedPlantelScopeForCiclo } from '../../../../shared/utils/grado'
+import { buildParentSiblingSignature } from '../../../../shared/utils/parentSiblingMatch'
 
 const normalizeMatricula = (value: unknown) => String(value || '').trim().toUpperCase()
 const isScopedToActivePlantel = (user: any) => !user?.isSuperAdmin || (user?.isSuperAdmin && user?.active_plantel !== 'GLOBAL')
+const escapeIdentifier = (value: string) => `\`${String(value).replace(/`/g, '``')}\``
+
+const PARENT_MATCH_COLUMN_CANDIDATES = [
+  'matricula',
+  'nombre_padre',
+  'apellido_paterno_padre',
+  'apellido_materno_padre',
+  'nombre_padre_completo',
+  'padre',
+  'nombre_madre',
+  'apellido_paterno_madre',
+  'apellido_materno_madre',
+  'nombre_madre_completo',
+  'madre',
+]
+
 const filterProjectedSiblings = (siblings: any[], cicloKey: string, user: any) => {
   const plantelScope = isScopedToActivePlantel(user) ? user.active_plantel : 'GLOBAL'
   return siblings.filter((sibling) => isInProjectedPlantelScopeForCiclo(
@@ -36,6 +52,12 @@ const loadBaseSiblingsByMatriculas = async (matriculas: string[], currentMatricu
   `, normalizedMatriculas)
 }
 
+const resolveParentMatchColumns = async () => {
+  const columns = await getCentralTableColumns('matricula')
+  if (!columns.has('matricula')) return []
+  return PARENT_MATCH_COLUMN_CANDIDATES.filter((column) => columns.has(column))
+}
+
 const loadControlEscolarParentNameSiblings = async (matricula: string, cicloKey: string, user: any) => {
   const normalizedMatricula = normalizeMatricula(matricula)
   if (!normalizedMatricula) {
@@ -43,10 +65,53 @@ const loadControlEscolarParentNameSiblings = async (matricula: string, cicloKey:
   }
 
   try {
-    const { matriculas, source, match } = usesLocalCentralApi()
-      ? await requestLocalCentralApi<FinancialSiblingMatches>('financialSiblings', { matricula: normalizedMatricula })
-      : await readFinancialSiblingMatches(normalizedMatricula)
-    const baseSiblings = await loadBaseSiblingsByMatriculas(matriculas, matricula)
+    const columns = await resolveParentMatchColumns()
+    if (!columns.includes('matricula')) {
+      return {
+        siblings: [],
+        source: 'control-escolar-no-matricula-field',
+        familyKey: null,
+        match: null,
+      }
+    }
+
+    const selectSql = columns.map(escapeIdentifier).join(', ')
+    const rows = await controlEscolarCentralQuery<any[]>(`
+      SELECT ${selectSql}
+      FROM \`matricula\`
+    `)
+
+    const centralStudent = rows.find((row) => normalizeMatricula(row.matricula) === normalizedMatricula)
+    if (!centralStudent) {
+      return {
+        siblings: [],
+        source: 'control-escolar-missing',
+        familyKey: null,
+        match: null,
+      }
+    }
+
+    const signature = buildParentSiblingSignature(centralStudent)
+    if (!signature.complete) {
+      return {
+        siblings: [],
+        source: 'control-escolar-parent-names-incomplete',
+        familyKey: null,
+        match: {
+          fatherName: signature.fatherName,
+          motherName: signature.motherName,
+          normalizedFatherName: signature.normalizedFatherName,
+          normalizedMotherName: signature.normalizedMotherName,
+        },
+      }
+    }
+
+    const matchedMatriculas = rows
+      .filter((row) => normalizeMatricula(row.matricula) !== normalizedMatricula)
+      .filter((row) => buildParentSiblingSignature(row).key === signature.key)
+      .map((row) => row.matricula)
+
+    const baseSiblings = await loadBaseSiblingsByMatriculas(matchedMatriculas, matricula)
 
     return {
       siblings: filterProjectedSiblings(baseSiblings, cicloKey, user).map((sibling) => ({
@@ -54,9 +119,14 @@ const loadControlEscolarParentNameSiblings = async (matricula: string, cicloKey:
         siblingMatchSource: 'control-escolar-parent-names',
         siblingMatchReason: 'Mismo padre y misma madre registrados',
       })),
-      source,
+      source: 'control-escolar-parent-names',
       familyKey: null,
-      match,
+      match: {
+        fatherName: signature.fatherName,
+        motherName: signature.motherName,
+        normalizedFatherName: signature.normalizedFatherName,
+        normalizedMotherName: signature.normalizedMotherName,
+      },
     }
   } catch (error: any) {
     const code = String(error?.code || error?.data?.code || '').toUpperCase()

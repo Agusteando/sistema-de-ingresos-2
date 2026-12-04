@@ -1,4 +1,3 @@
-import { isLocalCentralApiPath } from '../utils/local-central-contract.mjs'
 import { enterBridgeAgentId, getDbTransport } from '../utils/db'
 import { getTrustedAuthUser, resolveDataBridgeAgentId } from '../utils/auth-session'
 
@@ -33,7 +32,6 @@ export default defineEventHandler(async (event) => {
   // Do not require a browser session here, otherwise server-to-server requests
   // from SIPAE are rejected before the external token can be inspected.
   if (url.pathname.startsWith('/api/external/')) return
-  if (isLocalCentralApiPath(url.pathname)) return
 
   event.context.auroraStage = 'auth_session'
   let user

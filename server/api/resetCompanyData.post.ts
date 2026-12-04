@@ -1,5 +1,5 @@
 import { query, runWithBridgeAgentId } from '../utils/db'
-import { resetSavedFiscalCompany } from '../utils/fiscal-company-data'
+import { controlEscolarCentralQuery } from '../utils/control-escolar-central'
 import { plantelCandidatesForProjectedScope } from '../../shared/utils/grado'
 
 export default defineEventHandler(async (event) => runWithBridgeAgentId(event.context.dbBridgeAgentId, async () => {
@@ -21,7 +21,16 @@ export default defineEventHandler(async (event) => runWithBridgeAgentId(event.co
   if (!student) throw createError({ statusCode: 404, message: 'Alumno no encontrado en el plantel autorizado.' })
 
   try {
-    await resetSavedFiscalCompany(student.matricula)
+    // The issuer is routing metadata for existing CFDIs, not reusable receiver
+    // data. Preserve it and the row; never delete or mutate an invoice or payment.
+    await controlEscolarCentralQuery(
+      `UPDATE company_data
+       SET legal_name = '', tax_id = '', email = '', zip = '',
+           tax_system = '', nombreAlumno = '', CURP = '', nivelEducativo = '', autRVOE = '',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE matricula = ?`,
+      [student.matricula],
+    )
     console.info('[CFDI] Perfil fiscal restablecido', { requestId, matricula: student.matricula, actor: user.email })
     return { success: true }
   } catch (error) {

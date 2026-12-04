@@ -6879,7 +6879,7 @@ const confirmControlRestore = async () => {
     persistCurrentControlStudentsCache();
     kpis.value = buildClientKpisFromStudents(controlStudentsIndex.value);
     pendingRestoreStudent.value = null;
-    show(result.message || "Baja revertida. El alumno vuelve a estar Activo.", result.pendingCentral ? "warning" : "success");
+    show("Baja revertida. El alumno vuelve a estar Activo.", "success");
     try {
       await loadStudents({ useCache: false, clearExisting: false, forceLoading: false });
       await loadKpis();

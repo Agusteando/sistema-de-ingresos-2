@@ -10,16 +10,14 @@ const source = readFileSync(new URL('../server/api/students/[matricula]/photo.ge
   .replace('export default defineEventHandler', 'globalThis.handler = defineEventHandler')
 const javascript = ts.transpile(source, { target: ts.ScriptTarget.ES2022 })
 
-function setup(config, externalStatus = 200, storedPhoto = null, centralFailure = false) {
+function setup(config, externalStatus = 200, storedPhoto = null) {
   const requests = []
   const headers = {}
   const event = { context: { params: { matricula: 'PT123' } }, status: 200 }
   const context = createContext({
     URL, AbortController, setTimeout, clearTimeout, crypto,
-    readStoredStudentPhoto: async () => {
-      if (centralFailure) throw new Error('Aurora Central unavailable')
-      return storedPhoto
-    },
+    getCentralTableColumns: async () => new Set(['matricula', 'foto']),
+    controlEscolarCentralQuery: async () => storedPhoto === null ? [] : [{ foto: storedPhoto }],
     console: { error() {} },
     useRuntimeConfig: () => config,
     getExternalSyncConfig: () => ({ apiKey: config.externalSyncApiKey || '' }),
@@ -86,10 +84,4 @@ test('Alumnos resolves matricula.foto first, with no external photo service depe
     assert.equal(s.requests.length, 0)
     assert.equal(s.event.status, 200)
   }
-})
-
-test('an unavailable local-central transport preserves the existing external photo fallback', async () => {
-  const s = setup({ externalSyncApiKey: 'sync-key' }, 200, null, true)
-  assert.equal((await s.invoke()).photoUrl, 'https://matricula.casitaapps.com/uploads/portrait.jpg')
-  assert.equal(s.requests.length, 1)
 })
