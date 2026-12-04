@@ -27,8 +27,9 @@ export const verifyBridgeMachineGrant = async ({ campus, authorization, relayUrl
       headers: { Authorization: 'Bearer ' + clientToken, 'Content-Type': 'application/json' },
       body: JSON.stringify({ campus, digest: createHash('sha256').update(token).digest('hex') })
     })
+    if (response.status >= 500 || response.status === 404) throw Object.assign(new Error('Bridge unavailable'), { statusCode: 503 })
     if (!response.ok) return null
     const result = await response.json()
     return result.ok === true && result.campus === campus ? campus : null
-  } catch { return null }
+  } catch { throw Object.assign(new Error('Aurora Central no está disponible.'), { statusCode: 503 }) }
 }
