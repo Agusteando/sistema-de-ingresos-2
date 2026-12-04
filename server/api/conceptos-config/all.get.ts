@@ -1,9 +1,9 @@
-import { readBestConceptosConfigPayload } from '../../utils/conceptos-config'
+import { readBestConceptosConfigPayload, readEnrollmentOnlyConfigPayload } from '../../utils/conceptos-config'
 import { readBestTalleresServiciosCatalog, readFinalTalleresCatalog } from '../../utils/talleres-servicios'
 
 export default defineEventHandler(async (event) => {
+  if (getQuery(event).enrollmentOnly === '1') return readEnrollmentOnlyConfigPayload()
   const payload = await readBestConceptosConfigPayload()
-  if (getQuery(event).enrollmentOnly === '1') return payload
 
   const [servicios, talleres] = await Promise.all([
     readBestTalleresServiciosCatalog(),
