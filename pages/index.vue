@@ -2538,7 +2538,8 @@ const loadEnrollmentConfig = async ({ refreshStudents = false, refreshKpis = tru
   try {
     const configData = await $fetch('/api/conceptos-config/all', {
       retry: 0,
-      ...(localSystemRuntime ? { params: { enrollmentOnly: '1' }, timeout: 5000 } : {})
+      params: { enrollmentOnly: '1' },
+      ...(localSystemRuntime ? { timeout: 5000 } : {})
     })
     parseEnrollmentConfig(configData)
   } catch (e) {
