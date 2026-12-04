@@ -27,7 +27,7 @@ const startMysqlFixture = async (context) => {
   const statements = []
   let connectionId = 0
   const concept = { id: '17', concepto: 'Colegiatura', costo: '500.00', ciclo: '2026', eventual: '0' }
-  const account = { id: '1', username: 'fixture', password: bcrypt.hashSync('local-test-password', 4), plantel: 'PT' }
+  const account = { id: '1', username: 'fixture', password: bcrypt.hashSync('local-test-password', 4), plantel: 'PT', role: 'ROLE_CTRL' }
   const withdrawn = new Set(['PT001', 'PT009', 'SM001'])
   let localStatus = 'Baja'
   const globalPolicy = { concepto_id: '0', activo: '1', es_servicio: '0', porcentaje: '10', dia_limite: '12', version: '2', updated_at: null, updated_by: null }

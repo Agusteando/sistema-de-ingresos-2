@@ -28,3 +28,16 @@ test('existing authenticated health endpoint uses raw SQL without an implicit sc
   assert.match(health, /runRawSqlStatement<any\[\]>\('SELECT 1 AS ok/)
   assert.match(health, /const ok = mysqlOk/)
 })
+
+test('valid local users retain financial access without global elevation', () => {
+  assert.match(login, /isSuperAdminRole\(requestedRole\) \? 'ROLE_ADMON,ROLE_CTRL' : \`\$\{requestedRole\},ROLE_ADMON\`/)
+  assert.match(login, /hasFinancialAccessForPlantel\(role, \[plantel\], plantel\)/)
+  assert.match(login, /setAuthSessionToken\(event, \{ email, name, role, planteles: plantel, activePlantel: plantel/)
+})
+
+test('local financial startup requests enrollment without waiting for workshop catalogs', () => {
+  const page = read('../pages/index.vue')
+  const config = read('../server/api/conceptos-config/all.get.ts')
+  assert.match(page, /localSystemRuntime \? \{ params: \{ enrollmentOnly: '1' \}, timeout: 5000 \}/)
+  assert.match(config, /if \(getQuery\(event\)\.enrollmentOnly === '1'\) return payload[\s\S]*readBestTalleresServiciosCatalog\(\)/)
+})

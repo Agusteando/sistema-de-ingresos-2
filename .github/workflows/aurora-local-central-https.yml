@@ -11,6 +11,8 @@ on:
       - 'scripts/test-local-central-runtime.mjs'
       - 'server/api/local/v1/**'
       - 'server/api/system/health.get.ts'
+      - 'server/api/auth/local-login.post.ts'
+      - 'tests/local-login-offline-no-schema.test.mjs'
       - 'server/middleware/auth.ts'
       - 'server/utils/local-central-*'
       - 'server/plugins/05.local-payment-stock.ts'
