@@ -1,4 +1,5 @@
 import { requestLocalCentralApi, usesLocalCentralApi } from './local-central-api'
+import { runAccountCentralRead } from './account-central-read.mjs'
 import { reservePaymentStockOverHttps, settlePaymentStockOverHttps } from './local-central-payment-stock'
 import type mysql from 'mysql2/promise'
 import { getDb, query, executeStatementTransaction, type SqlStatement } from './db'
@@ -201,13 +202,16 @@ const readBridgeSnapshots = async (input: { plantel?: unknown; conceptoIds?: num
   return rows.map((row) => normalizeSnapshotRow(row, 'bridge'))
 }
 
-export const readBestStockSnapshots = async (input: { plantel?: unknown; conceptoIds?: number[] } = {}) => {
+export const readBestStockSnapshots = async (input: { plantel?: unknown; conceptoIds?: number[] } = {}, options: { accountRead?: boolean } = {}) => {
   try {
-    const central = usesLocalCentralApi()
-      ? await requestLocalCentralApi<ConceptoStockSnapshot[]>('stockSnapshots', {
+    const readCentral = () => usesLocalCentralApi()
+      ? requestLocalCentralApi<ConceptoStockSnapshot[]>('stockSnapshots', {
           plantel: normalizePlantel(input.plantel), ids: input.conceptoIds || []
         })
-      : await readCentralStockSnapshots(input)
+      : readCentralStockSnapshots(input)
+    const central = options.accountRead
+      ? await runAccountCentralRead('stock', readCentral)
+      : await readCentral()
     return { source: 'central' as StockSource, snapshots: central }
   } catch (error: any) {
     if (!isMissingStockSchemaError(error)) console.warn('[Conceptos Stock] Stock central no disponible; usando espejo Bridge.', error?.message || error)
