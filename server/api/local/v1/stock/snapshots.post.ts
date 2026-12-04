@@ -3,7 +3,7 @@ import { readLocalCentralBody, requireLocalCentralCampus } from '../../../../uti
 import { localCentralStudentPlanteles } from '../../../../utils/local-central-students'
 
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   const { plantel: requested, ids } = await readLocalCentralBody(event)
   const plantel = typeof requested === 'string' && requested.trim() ? requested.trim().toUpperCase() : campus
   if (!localCentralStudentPlanteles(campus).includes(plantel)) {
