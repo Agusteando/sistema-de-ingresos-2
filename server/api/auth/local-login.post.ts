@@ -56,9 +56,8 @@ export default defineEventHandler(async (event) => {
   // The legacy campus users table has no role column. Local users are scoped
   // to this installed campus and never receive global/superadmin privileges.
   const requestedRole = String(account.role || 'ROLE_ADMON,ROLE_CTRL')
-  // Valid local accounts have financial access only in this installed campus.
   // A local credential must never elevate to cross-campus superadministration.
-  const role = normalizeAuthRole(isSuperAdminRole(requestedRole) ? 'ROLE_ADMON,ROLE_CTRL' : `${requestedRole},ROLE_ADMON`)
+  const role = normalizeAuthRole(isSuperAdminRole(requestedRole) ? 'ROLE_CTRL' : requestedRole)
   const financial = hasFinancialAccessForPlantel(role, [plantel], plantel)
   const control = hasControlEscolarRole(role)
   const email = 'local-user-' + String(account.id) + '@aurora.local'
