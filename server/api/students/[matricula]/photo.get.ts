@@ -1,6 +1,6 @@
 import { runWithBridgeAgentId } from '../../../utils/db'
 import crypto from 'node:crypto'
-import { controlEscolarCentralQuery, getCentralTableColumns } from '../../../utils/control-escolar-central'
+import { readStoredStudentPhoto } from '../../../utils/student-photo-central'
 import { buildExternalHeaders, cleanApiKey, getExternalSyncConfig } from '../../../utils/externalBaseSync'
 
 type PhotoCacheEntry = {
@@ -202,16 +202,8 @@ const fetchExternalPhoto = async (matricula: string): Promise<PhotoCacheEntry | 
 // Resolve that same stored path here so Alumnos rows and details share its source.
 const fetchStudentPhoto = async (matricula: string): Promise<PhotoCacheEntry | null> => {
   try {
-    const columns = await getCentralTableColumns('matricula')
-    if (columns.has('foto') && columns.has('matricula')) {
-      const rows = await controlEscolarCentralQuery<any[]>(
-        'SELECT CASE WHEN OCTET_LENGTH(`foto`) BETWEEN 1 AND 2048 THEN CAST(`foto` AS CHAR) ELSE NULL END AS foto FROM `matricula` WHERE UPPER(TRIM(`matricula`)) = ? LIMIT 1',
-        [matricula]
-      )
-      const stored = String(rows[0]?.foto || '').trim()
-      const photoUrl = stored && !/^data:/i.test(stored) ? resolvePhotoUrl(stored) : null
-      if (photoUrl) return { matricula, photoUrl, etag: createEtag(matricula, photoUrl), expiresAt: Date.now() + SUCCESS_TTL_MS }
-    }
+    const photoUrl = resolvePhotoUrl(await readStoredStudentPhoto(matricula))
+    if (photoUrl) return { matricula, photoUrl, etag: createEtag(matricula, photoUrl), expiresAt: Date.now() + SUCCESS_TTL_MS }
   } catch {
     // A disconnected central DB may still have a photo in the existing external source.
   }

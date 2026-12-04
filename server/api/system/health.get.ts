@@ -1,3 +1,4 @@
+import { requestLocalCentralApi, usesLocalCentralApi } from '../../utils/local-central-api'
 import { timingSafeEqual } from 'node:crypto'
 import { getDbTransport, runRawSqlStatement } from '../../utils/db'
 import { controlEscolarCentralQuery } from '../../utils/control-escolar-central'
@@ -74,7 +75,9 @@ export default defineEventHandler(async (event) => {
   )
   const checkCentral = shouldCheckCentralForLocalHealth(getQuery(event).central)
   const centralProbe = checkCentral
-    ? await runProbe<any[]>('Base central', () => controlEscolarCentralQuery<any[]>('SELECT 1 AS ok, DATABASE() AS databaseName'))
+    ? await runProbe<any[]>('Base central', () => usesLocalCentralApi()
+      ? requestLocalCentralApi<any[]>('health')
+      : controlEscolarCentralQuery<any[]>('SELECT 1 AS ok, DATABASE() AS databaseName'))
     : { result: null as any[] | null, error: '', latencyMs: 0 }
 
   const localRow = Array.isArray(localProbe.result) ? localProbe.result[0] : null

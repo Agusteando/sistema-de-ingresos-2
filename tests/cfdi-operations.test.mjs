@@ -41,6 +41,13 @@ async function harness(overrides = {}) {
     },
   })
   const modules = new Map()
+  const transportModule = new vm.SyntheticModule(['usesLocalCentralApi', 'requestLocalCentralApi'], function () {
+    this.setExport('usesLocalCentralApi', () => Boolean(overrides.https))
+    this.setExport('requestLocalCentralApi', async (operation, payload) => {
+      calls.push({ kind: 'https', operation, payload })
+      return overrides.https(operation, payload)
+    })
+  }, { context })
   const dbModule = new vm.SyntheticModule(Object.keys(db), function () {
     for (const [name, value] of Object.entries(db)) this.setExport(name, value)
   }, { context })
@@ -62,7 +69,8 @@ async function harness(overrides = {}) {
     modules.set(path, module)
     await module.link((specifier, parent) => specifier === './db'
       ? dbModule : specifier === './control-escolar-central'
-        ? centralModule : load(resolve(dirname(parent.identifier), `${specifier}.ts`)))
+        ? centralModule : specifier === './local-central-api'
+          ? transportModule : load(resolve(dirname(parent.identifier), `${specifier}.ts`)))
     return module
   }
   const module = await load(resolve(root, 'cfdi-compat.ts'))
@@ -84,7 +92,7 @@ const payload = () => ({
     tax_system: '616', zip: '50000', nombreCompleto: 'TEST STUDENT', CURP: 'TEST',
     nivelEducativo: 'Preescolar', autRVOE: 'TEST' },
   invoiceData: { customer: { matricula: 'CM001', tax_id: ' xaxx010101000 ' },
-    items: [], payment_form: '03', use: 'D10', facturaCon: 'IECS' },
+    items: [{ quantity: 1, product: { description: 'Colegiatura', product_key: '86121501', price: 500 } }], payment_form: '03', use: 'D10', facturaCon: 'IECS' },
 })
 
 test('invoice saves fiscal data centrally and is issued directly once without a campus query', async () => {
@@ -92,8 +100,10 @@ test('invoice saves fiscal data centrally and is issued directly once without a 
   const response = await h.request('saveCompanyAndGenerate', payload())
   assert.equal(response.success, true)
   assert.equal(h.calls.filter(c => c.kind === 'local').length, 0)
-  assert.equal(h.calls.filter(c => c.kind === 'central').length, 1)
-  assert.match(h.calls.find(c => c.kind === 'central').sql, /INSERT INTO company_data/)
+  const central = h.calls.filter(c => c.kind === 'central')
+  assert.equal(central.length, 2)
+  assert.match(central[0].sql, /SELECT matricula, tax_id, factura_con/)
+  assert.match(central[1].sql, /INSERT INTO company_data/)
   assert.equal(h.calls.filter(c => c.kind === 'legacy').length, 0)
   const invoices = h.calls.filter(c => c.kind === 'provider' && c.url.endsWith('/invoices'))
   assert.equal(invoices.length, 1)
@@ -152,9 +162,9 @@ test('saved IECS emitter overrides DM prefix for email operations', async () => 
   assert.equal(h.calls.find(c => c.kind === 'provider').options.headers.Authorization, 'Bearer test-IECS')
 })
 
-test('explicit emitter stays authoritative without consulting student profile', async () => {
+test('explicit emitter stays authoritative for requests without matrícula', async () => {
   const h = await harness({ db: { query: async () => { throw new Error('must not query') } } })
-  await h.request('sendInvoiceEmail', { invoice_id: 'invoice-1', matricula: 'DM001', facturaCon: 'SILVIA' })
+  await h.request('sendInvoiceEmail', { invoice_id: 'invoice-1', facturaCon: 'SILVIA' })
   assert.equal(h.calls.find(c => c.kind === 'provider').options.headers.Authorization, 'Bearer test-SILVIA')
 })
 
@@ -184,24 +194,26 @@ test('RFC listing uses central company_data to select the emitter', async () => 
   assert.equal(h.calls.find(c => c.kind === 'provider').options.headers.Authorization, 'Bearer test-IECS')
 })
 
-test('history refresh reads the central profile and overlaps independent bounded legacy searches', async () => {
+test('history refresh reads the central profile and queries the current issuers directly', async () => {
   let started = 0
   let release
   const gate = new Promise(resolve => { release = resolve })
-  const h = await harness({ central: async () => [{ tax_id: 'XAXX010101000' }],
-    legacy: async (url, options) => {
-      assert.ok(url.endsWith('/invoices'))
-      assert.equal(options.timeout, 60_000)
-      assert.equal(options.retry, 0)
+  const h = await harness({
+    central: async (sql) => /DISTINCT/.test(sql)
+      ? [{ matricula: 'CM001', factura_con: 'IECS' }, { matricula: 'CT001', factura_con: 'IEDIS' }]
+      : [{ tax_id: 'XAXX010101000' }],
+    fetch: async (url) => {
+      assert.ok(url.startsWith('https://www.facturapi.io/v2/invoices?'))
       if (++started === 2) release()
       await gate
-      return { success: true, invoices: [] }
+      return Response.json({ data: [] })
     },
   })
   const response = await h.studentSync('CM001')
   assert.equal(started, 2)
   assert.equal(response.updated, 0)
   assert.equal(response.warning, '')
+  assert.equal(h.calls.filter(c => c.kind === 'legacy').length, 0)
 })
 
 test('listing starts independent emitter requests together and preserves sorting', async () => {
@@ -267,3 +279,24 @@ test('provider validation details remain available to the invoice UI contract', 
   })
 })
 
+
+test('HTTPS fiscal profile and save use named operations before provider dispatch', async () => {
+  const h = await harness({ https: async operation => operation === 'fiscalProfile' ? { tax_id: 'XAXX010101000' } : true })
+  const profile = await h.request('getCompanyData', undefined, { matricula: 'CM001' })
+  assert.equal(profile.data.tax_id, 'XAXX010101000')
+  const response = await h.request('saveCompanyAndGenerate', payload())
+  assert.equal(response.success, true)
+  assert.deepEqual(h.calls.filter(c => c.kind === 'https').map(c => c.operation), ['fiscalProfile', 'fiscalProfile', 'fiscalSave'])
+  assert.equal(h.calls.filter(c => c.kind === 'central' || c.kind === 'legacy').length, 0)
+  assert.equal(h.calls.filter(c => c.kind === 'provider' && c.url.endsWith('/invoices')).length, 1)
+})
+
+test('ambiguous HTTPS fiscal write stops before invoicing and is not replayed', async () => {
+  const h = await harness({ https: async operation => {
+    if (operation === 'fiscalSave') throw new Error('ambiguous fiscal write')
+    return null
+  } })
+  await assert.rejects(h.request('saveCompanyAndGenerate', payload()), /ambiguous fiscal write/)
+  assert.deepEqual(h.calls.filter(c => c.kind === 'https').map(c => c.operation), ['fiscalProfile', 'fiscalSave'])
+  assert.equal(h.calls.filter(c => c.kind === 'provider' || c.kind === 'central' || c.kind === 'legacy').length, 0)
+})

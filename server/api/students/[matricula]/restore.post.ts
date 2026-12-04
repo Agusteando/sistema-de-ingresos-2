@@ -6,6 +6,8 @@ import { StudentRestoreError, restoreStudentActiveStatus } from '../../../utils/
 import { restoreAuroraStudentBaja } from '../../../utils/student-baja-restore'
 import { isLocalSystemRuntime } from '../../../utils/local-system-manager'
 import { isCentralTransportFailure, queueLocalStudentRestore, clearQueuedStudentRestore } from '../../../utils/local-student-restore-outbox'
+import { usesLocalCentralApi } from '../../../utils/local-central-api'
+import { restoreStudentThroughHttps } from '../../../utils/local-student-restore'
 
 export default defineEventHandler(async (event) => {
   const params = getQuery(event)
@@ -33,6 +35,16 @@ export default defineEventHandler(async (event) => {
       catch (error) { centralReadFailed = true; throw error }
     }
     try {
+      if (usesLocalCentralApi() && getDbTransport() === 'direct') {
+        return await restoreStudentThroughHttps({
+          matricula, planteles: allowedPlanteles, agentId: controlAuth?.agentId || studentPlantel,
+          actor: String(user?.email || ''), requestId, fromControlEscolar,
+          queryBase: async (sql, values) => {
+            markStage(sql.startsWith('SELECT') ? 'base_read' : 'base_write')
+            return await query<any>(sql, values)
+          },
+        })
+      }
       const result = await restoreAuroraStudentBaja({
         matricula,
         planteles: allowedPlanteles,

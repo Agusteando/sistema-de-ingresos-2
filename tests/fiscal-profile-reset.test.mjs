@@ -2,20 +2,32 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
+import ts from 'typescript'
 
 const source = await readFile(new URL('../server/api/resetCompanyData.post.ts', import.meta.url), 'utf8')
+const companyData = await readFile(new URL('../server/utils/fiscal-company-data.ts', import.meta.url), 'utf8')
+const resetSource = companyData.slice(companyData.indexOf('export async function resetSavedFiscalCompany'))
+const resetFunction = ts.transpileModule(resetSource.replace('export async function', 'async function'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+}).outputText
 const modal = await readFile(new URL('../components/InvoiceModal.vue', import.meta.url), 'utf8')
 
-function harness({ missing = false, fail = false } = {}) {
+function harness({ missing = false, fail = false, https = false } = {}) {
   const calls = []
-  const handler = vm.runInNewContext(source.replace(/^import .*$/gm, '').replace('export default defineEventHandler', 'defineEventHandler'), {
+  const handler = vm.runInNewContext(resetFunction + '\n' + source.replace(/^import .*$/gm, '').replace('export default defineEventHandler', 'defineEventHandler'), {
     defineEventHandler: fn => fn,
     runWithBridgeAgentId: async (_id, fn) => fn(),
     query: async (sql, params) => {
       calls.push({ kind: 'local', sql, params })
       return missing ? [] : [{ matricula: 'CM001' }]
     },
-    controlEscolarCentralQuery: async (sql, params) => {
+    usesLocalCentralApi: () => https,
+    requestLocalCentralApi: async (operation, payload) => {
+      calls.push({ kind: 'https', operation, payload })
+      if (fail) throw new Error('HTTPS unavailable')
+      return true
+    },
+    queryCompanyData: async (sql, params) => {
       calls.push({ kind: 'central', sql, params })
       if (fail) throw new Error('DB unavailable')
       return { affectedRows: 1 }
@@ -64,6 +76,18 @@ test('central write failure is reported with a trace and never reports success',
   const h = harness({ fail: true })
   await assert.rejects(h.request(), error => error.statusCode === 503 && error.data.requestId === 'test-ref')
   assert.equal(h.calls.length, 2)
+})
+
+test('HTTPS reset starts only after local ownership and never retries a failed write', async () => {
+  const h = harness({ https: true, fail: true })
+  await assert.rejects(h.request(), error => error.statusCode === 503 && error.data.requestId === 'test-ref')
+  assert.deepEqual(h.calls.map(call => call.kind), ['local', 'https'])
+  assert.equal(h.calls[1].operation, 'fiscalReset')
+  assert.equal(h.calls[1].payload.confirmed, true)
+
+  const unauthorized = harness({ https: true, missing: true })
+  await assert.rejects(unauthorized.request(), { statusCode: 404 })
+  assert.deepEqual(unauthorized.calls.map(call => call.kind), ['local'])
 })
 
 function modalHarness({ step = 2, fail = false } = {}) {

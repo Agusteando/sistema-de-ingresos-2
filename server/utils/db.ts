@@ -548,6 +548,10 @@ export const ensureSchema = async (options: EnsureSchemaOptions = {}) => {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
       `)
       await checkAndAddColumn('concepto_recargo_config', 'es_servicio', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER activo')
+      if (getTransport() === 'direct' && process.env.LOCAL_SYSTEM_CENTRAL_TRANSPORT === 'https') {
+        await checkAndAddColumn('concepto_recargo_config', 'sync_token', 'CHAR(36) NULL')
+        await checkAndAddColumn('concepto_recargo_config', 'sync_expected_version', 'BIGINT UNSIGNED NULL')
+      }
 
       await runSafeQuery(`
         CREATE TABLE IF NOT EXISTS facturas (

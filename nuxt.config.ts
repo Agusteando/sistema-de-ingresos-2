@@ -6,6 +6,16 @@ const clientAppManifestFallback = fileURLToPath(new URL('./node_modules/mocked-e
 export default defineNuxtConfig({
   hooks: {
     'nitro:config'(config) {
+      if (config.dev) {
+        // Bundle first-party modules in Nitro's dev worker so relative
+        // externals resolve from source instead of the generated entrypoint.
+        config.externals ||= {}
+        config.externals.inline ||= []
+        config.externals.inline.push(
+          fileURLToPath(new URL('./shared/', import.meta.url)),
+          fileURLToPath(new URL('./server/utils/', import.meta.url)),
+        )
+      }
       // Rebuilt from actual handlers/imports on every build; no endpoint catalog to maintain.
       config.virtual ||= {}
       config.virtual['#dx-routes'] = 'export default ' + JSON.stringify(buildDxRouteManifest(fileURLToPath(new URL('.', import.meta.url))))

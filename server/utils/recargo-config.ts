@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { requestLocalCentralApi, usesLocalCentralApi } from './local-central-api'
 import { controlEscolarCentralQuery } from './control-escolar-central'
 import { query } from './db'
 
@@ -40,6 +42,7 @@ type StoredRecargoRow = {
   updated_at?: string | Date | null
   updated_by?: string | null
   pending_sync?: number | string | boolean | null
+  sync_token?: string | null
 }
 
 type LegacyConceptRow = {
@@ -199,13 +202,14 @@ const readBridgePolicies = async (conceptIds: number[]) => {
   return result
 }
 
-const readCentralPolicies = async (conceptIds: number[]) => {
+export const readCentralRecargoPolicies = async (conceptIds: number[]) => {
   const ids = normalizeIds(conceptIds)
   const result = new Map<number, RecargoPolicy>()
   if (!ids.length) return result
 
   const rows = await runCentral(() => controlEscolarCentralQuery<StoredRecargoRow[]>(
-    `SELECT concepto_id, activo, es_servicio, porcentaje, dia_limite, version, updated_at, updated_by
+    `SELECT concepto_id, activo, es_servicio, porcentaje, dia_limite, version,
+       DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') AS updated_at, updated_by
      FROM ${RECARGO_TABLE}
      WHERE concepto_id IN (${placeholders(ids)})`,
     ids,
@@ -225,19 +229,16 @@ const readCentralPolicies = async (conceptIds: number[]) => {
 }
 
 const mirrorPolicyToBridge = async (policy: RecargoPolicy, pendingSync = false) => {
+  const preservePending = usesLocalCentralApi() && !pendingSync
+  const fields = ['activo', 'es_servicio', 'porcentaje', 'dia_limite', 'updated_at', 'updated_by', 'version', 'pending_sync']
+  const assignments = fields.map(field => preservePending
+    ? `${field} = IF(pending_sync = 1 OR version > VALUES(version), ${field}, VALUES(${field}))`
+    : `${field} = VALUES(${field})`)
   await query(
     `INSERT INTO ${RECARGO_TABLE}
       (concepto_id, activo, es_servicio, porcentaje, dia_limite, version, updated_at, updated_by, pending_sync)
      VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), ?, ?)
-     ON DUPLICATE KEY UPDATE
-       activo = VALUES(activo),
-       es_servicio = VALUES(es_servicio),
-       porcentaje = VALUES(porcentaje),
-       dia_limite = VALUES(dia_limite),
-       version = VALUES(version),
-       updated_at = VALUES(updated_at),
-       updated_by = VALUES(updated_by),
-       pending_sync = VALUES(pending_sync)`,
+     ON DUPLICATE KEY UPDATE ${assignments.join(', ')}`,
     [
       policy.conceptoId,
       policy.activo ? 1 : 0,
@@ -264,13 +265,62 @@ const readPendingBridgePolicies = async () => {
 
 const readCentralPolicyRow = async (conceptoId: number) => {
   const rows = await runCentral(() => controlEscolarCentralQuery<StoredRecargoRow[]>(
-    `SELECT concepto_id, activo, es_servicio, porcentaje, dia_limite, version, updated_at, updated_by
+    `SELECT concepto_id, activo, es_servicio, porcentaje, dia_limite, version,
+       DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') AS updated_at, updated_by
      FROM ${RECARGO_TABLE}
      WHERE concepto_id = ?
      LIMIT 1`,
     [conceptoId],
   ))
   return rows[0] ? rowToPolicy(rows[0], 'central') : null
+}
+
+export const readCentralGlobalRecargoPolicy = () => readCentralPolicyRow(GLOBAL_RECARGO_OVERRIDE_ID)
+
+// Inputs to this function come from the campus's pending row read via Relay.
+// A repeated global request can confirm identical state but cannot replace a newer edit.
+export const reconcileCentralRecargoPolicy = async (intent: {
+  id: number; active: boolean; service: boolean; expectedVersion: number | null; actor: string | null
+}) => {
+  const { id, active, service, expectedVersion, actor } = intent
+  if (id === GLOBAL_RECARGO_OVERRIDE_ID) {
+    if (expectedVersion === null) throw createError({ statusCode: 409, message: 'Falta la versión central de la excepción global.' })
+    if (expectedVersion === 0) {
+      await controlEscolarCentralQuery(`INSERT INTO ${RECARGO_TABLE}
+        (concepto_id, activo, es_servicio, porcentaje, dia_limite, version, updated_at, updated_by)
+        VALUES (0, ?, 0, ?, ?, 1, CURRENT_TIMESTAMP, ?)
+        ON DUPLICATE KEY UPDATE concepto_id = concepto_id`,
+      [active ? 1 : 0, DEFAULT_PERCENTAGE, DEFAULT_CUTOFF_DAY, actor])
+    } else {
+      await controlEscolarCentralQuery(`UPDATE ${RECARGO_TABLE}
+        SET activo = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP, updated_by = ?
+        WHERE concepto_id = 0 AND version = ? AND NOT (activo <=> ?)`,
+      [active ? 1 : 0, actor, expectedVersion, active ? 1 : 0])
+    }
+  } else {
+    if (!active) throw createError({ statusCode: 409, message: 'Los recargos de un concepto solo se pueden activar.' })
+    // The duplicate-key update preserves the established percentage and cutoff day.
+    const changed = `NOT (${RECARGO_TABLE}.activo <=> 1) OR (VALUES(es_servicio) = 1 AND NOT (${RECARGO_TABLE}.es_servicio <=> 1))`
+    await controlEscolarCentralQuery(`INSERT INTO ${RECARGO_TABLE}
+      (concepto_id, activo, es_servicio, porcentaje, dia_limite, version, updated_at, updated_by)
+      SELECT id, 1, ?, ?, ?, 1, CURRENT_TIMESTAMP, ? FROM conceptos
+      WHERE id = ? AND LOWER(TRIM(CAST(COALESCE(eventual, 0) AS CHAR))) NOT IN ('1','true','si','sí','yes','on')
+      ON DUPLICATE KEY UPDATE
+        updated_at = IF(${changed}, CURRENT_TIMESTAMP, ${RECARGO_TABLE}.updated_at),
+        updated_by = IF(${changed}, VALUES(updated_by), ${RECARGO_TABLE}.updated_by),
+        version = IF(${changed}, ${RECARGO_TABLE}.version + 1, ${RECARGO_TABLE}.version),
+        activo = 1, es_servicio = IF(VALUES(es_servicio) = 1, 1, ${RECARGO_TABLE}.es_servicio)`,
+    [service ? 1 : 0, DEFAULT_PERCENTAGE, DEFAULT_CUTOFF_DAY, actor, id])
+
+    const concept = (await readLegacyConceptsFromCentral([id])).get(id)
+    if (!concept || boolFlag(concept.eventual)) throw createError({ statusCode: 409, message: 'El concepto central ya no admite recargos.' })
+  }
+
+  const saved = await readCentralPolicyRow(id)
+  if (!saved || saved.activo !== active || (service && !saved.esServicio)) {
+    throw createError({ statusCode: 409, message: 'Hay un cambio central más reciente en la configuración de recargos.' })
+  }
+  return saved
 }
 
 const pushPolicyToCentral = async (policy: RecargoPolicy) => {
@@ -293,8 +343,75 @@ const pushPolicyToCentral = async (policy: RecargoPolicy) => {
   return saved
 }
 
+const deliverRecargoIntent = async (id: number, token: string) => {
+  const saved = await requestLocalCentralApi<RecargoPolicy>('recargoReconcile', { conceptoId: id, token })
+  if (!saved || saved.conceptoId !== id || saved.source !== 'central') throw new Error('Confirmación central de recargos inválida.')
+  const result = await query<{ affectedRows: number }>(`UPDATE ${RECARGO_TABLE}
+    SET activo = ?, es_servicio = ?, porcentaje = ?, dia_limite = ?, version = ?,
+        updated_at = COALESCE(?, CURRENT_TIMESTAMP), updated_by = ?, pending_sync = 0,
+        sync_token = NULL, sync_expected_version = NULL
+    WHERE concepto_id = ? AND pending_sync = 1 AND sync_token = ?`,
+  [saved.activo ? 1 : 0, saved.esServicio ? 1 : 0, saved.porcentaje, saved.diaLimite, saved.version,
+    saved.updatedAt, saved.updatedBy, id, token])
+  return Number(result.affectedRows) === 1 ? saved : null
+}
+
+const tryDeliverRecargoIntent = async (id: number, token: string) => {
+  if (!canTryCentral()) return null
+  try {
+    return await deliverRecargoIntent(id, token)
+  } catch (error: any) {
+    if (error?.statusCode === 409) {
+      console.info('[Recargos] Se conserva el cambio pendiente de conciliación.', { conceptoId: id })
+    } else {
+      markCentralUnavailable(error)
+    }
+    return null
+  }
+}
+
+const stageRecargoIntent = async (id: number, active: boolean, service: boolean, actor: string | null, observedVersion: number | null = null) => {
+  const token = randomUUID()
+  await query(`INSERT INTO ${RECARGO_TABLE}
+      (concepto_id, activo, es_servicio, porcentaje, dia_limite, version, updated_at, updated_by, pending_sync, sync_token, sync_expected_version)
+    VALUES (?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, ?, 1, ?, ?)
+    ON DUPLICATE KEY UPDATE
+      sync_expected_version = IF(concepto_id = 0, COALESCE(?, IF(pending_sync = 1, sync_expected_version, version)), NULL),
+      activo = VALUES(activo), es_servicio = IF(concepto_id = 0 OR VALUES(es_servicio) = 1, VALUES(es_servicio), es_servicio),
+      version = version + 1, updated_at = CURRENT_TIMESTAMP, updated_by = VALUES(updated_by),
+      pending_sync = 1, sync_token = VALUES(sync_token)`,
+  [id, active ? 1 : 0, service ? 1 : 0, DEFAULT_PERCENTAGE, DEFAULT_CUTOFF_DAY, actor, token,
+    id === 0 ? observedVersion ?? 0 : null, observedVersion])
+  return await tryDeliverRecargoIntent(id, token)
+}
+
+let recargoFlush: Promise<boolean> | undefined
+const flushCampusRecargoIntents = async () => {
+  const pending = await query<StoredRecargoRow[]>(`SELECT concepto_id, sync_token FROM ${RECARGO_TABLE}
+    WHERE pending_sync = 1 ORDER BY updated_at, concepto_id`)
+  for (const row of pending) {
+    if (!canTryCentral()) break
+    const id = Number(row.concepto_id)
+    let token = row.sync_token
+    if (!token && id > 0) {
+      // A legacy activation/service flag can be replayed monotonically.
+      // A legacy global edit has no known baseline and must stay pending.
+      const candidate = randomUUID()
+      const result = await query<{ affectedRows: number }>(`UPDATE ${RECARGO_TABLE} SET sync_token = ?, updated_at = updated_at
+        WHERE concepto_id = ? AND pending_sync = 1 AND sync_token IS NULL`, [candidate, id])
+      if (Number(result.affectedRows) === 1) token = candidate
+    }
+    if (token) await tryDeliverRecargoIntent(id, token)
+  }
+  return canTryCentral()
+}
+
 export const flushPendingRecargoPolicies = async () => {
   if (!canTryCentral()) return false
+  if (usesLocalCentralApi()) {
+    recargoFlush ||= flushCampusRecargoIntents().finally(() => { recargoFlush = undefined })
+    return await recargoFlush
+  }
   const pending = await readPendingBridgePolicies()
   if (!pending.length) return true
 
@@ -320,9 +437,16 @@ export const loadRecargoPolicies = async (conceptIds: unknown[]) => {
     await flushPendingRecargoPolicies()
     if (!canTryCentral()) return bridgePolicies
 
-    const centralPolicies = await readCentralPolicies(ids)
+    const centralPolicies = usesLocalCentralApi()
+      ? new Map((await requestLocalCentralApi<RecargoPolicy[]>('recargoPolicies', { ids })).map(policy => [policy.conceptoId, policy]))
+      : await readCentralRecargoPolicies(ids)
     for (const policy of centralPolicies.values()) {
       await mirrorPolicyToBridge(policy, false)
+    }
+    if (usesLocalCentralApi()) {
+      for (const [id, policy] of await readBridgePolicies(ids)) {
+        if (policy.pendingSync || policy.version > (centralPolicies.get(id)?.version ?? 0)) centralPolicies.set(id, policy)
+      }
     }
     markCentralAvailable()
     return centralPolicies
@@ -361,7 +485,9 @@ export const loadGlobalRecargoSettings = async (): Promise<GlobalRecargoSettings
     await flushPendingRecargoPolicies()
     if (!canTryCentral()) return bridgeSettings
 
-    const centralPolicy = await readCentralPolicyRow(GLOBAL_RECARGO_OVERRIDE_ID)
+    const centralPolicy = usesLocalCentralApi()
+      ? await requestLocalCentralApi<RecargoPolicy | null>('recargoGlobal')
+      : await readCentralGlobalRecargoPolicy()
     if (!centralPolicy) {
       markCentralAvailable()
       return bridgeSettings
@@ -369,6 +495,10 @@ export const loadGlobalRecargoSettings = async (): Promise<GlobalRecargoSettings
 
     await mirrorPolicyToBridge(centralPolicy, false)
     markCentralAvailable()
+    if (usesLocalCentralApi()) {
+      const current = await readBridgeGlobalRecargoSettings()
+      if (current.pendingSync) return current
+    }
     return globalSettingsFromPolicy(centralPolicy)
   } catch (error) {
     markCentralUnavailable(error)
@@ -390,6 +520,20 @@ export const setGlobalRecargoRemovalOverride = async ({
     version: 1,
     updatedAt: null,
     updatedBy: actor,
+  }
+
+  if (usesLocalCentralApi()) {
+    let observedVersion: number | null = null
+    if (canTryCentral()) {
+      try {
+        const current = await requestLocalCentralApi<RecargoPolicy | null>('recargoGlobal')
+        observedVersion = current?.version ?? 0
+      } catch (error) {
+        markCentralUnavailable(error)
+      }
+    }
+    const saved = await stageRecargoIntent(GLOBAL_RECARGO_OVERRIDE_ID, policy.activo, false, actor, observedVersion)
+    return saved ? globalSettingsFromPolicy(saved) : await readBridgeGlobalRecargoSettings()
   }
 
   if (canTryCentral()) {
@@ -416,7 +560,7 @@ const readSavedBridgePolicy = async (id: number) => {
     [id],
   )
   const fallback = rows[0] ? rowToPolicy(rows[0], 'bridge') : emptyPolicy(id, 'bridge')
-  fallback.pendingSync = true
+  if (!usesLocalCentralApi()) fallback.pendingSync = true
   return fallback
 }
 
@@ -439,6 +583,10 @@ export const setRecargoPolicyActive = async ({
     throw createError({ statusCode: 403, message: 'Los recargos no se pueden desactivar.' })
   }
   const actor = String(updatedBy || '').trim().slice(0, 255) || null
+
+  if (usesLocalCentralApi()) {
+    return await stageRecargoIntent(id, true, false, actor) || await readSavedBridgePolicy(id)
+  }
 
   if (canTryCentral()) {
     try {
@@ -492,6 +640,10 @@ export const markRecargoConceptAsService = async ({
   }
 
   const actor = String(updatedBy || '').trim().slice(0, 255) || null
+
+  if (usesLocalCentralApi()) {
+    return await stageRecargoIntent(id, true, true, actor) || await readSavedBridgePolicy(id)
+  }
 
   if (canTryCentral()) {
     try {

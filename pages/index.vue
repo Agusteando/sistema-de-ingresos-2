@@ -2330,7 +2330,7 @@ const confirmRestore = async () => {
     activeSaldoFilter.value = 'all'
     pendingRestoreStudent.value = null
     await refreshAfterStudentMutation()
-    show(result.alreadyActive ? 'El alumno ya estaba Activo.' : 'Estatus Activo restaurado.', 'success')
+    show(result.message || (result.alreadyActive ? 'El alumno ya estaba Activo.' : 'Estatus Activo restaurado.'), result.pendingCentral ? 'warning' : 'success')
   } catch (error) {
     show(error?.data?.message || error?.message || 'No se pudo restaurar el estatus del alumno.', 'danger')
   } finally {

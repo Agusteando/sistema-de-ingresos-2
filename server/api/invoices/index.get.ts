@@ -1,4 +1,5 @@
-import { getCfdiCompanyData, listCfdiInvoices } from '../../utils/cfdi-proxy'
+import { listCfdiInvoices } from '../../utils/cfdi-proxy'
+import { getCfdiCompanyData } from '../../utils/fiscal-company-data'
 
 const emptyInvoiceResult = (queryParams: Record<string, any> = {}) => ({
   success: true,
