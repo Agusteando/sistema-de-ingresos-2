@@ -3,7 +3,7 @@ import { readLocalCentralBody, requireLocalCentralCampus } from '../../../../uti
 import { localCentralMatricula, localCentralStudentPlanteles } from '../../../../utils/local-central-students'
 
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   const { matriculas } = await readLocalCentralBody(event)
   if (!Array.isArray(matriculas) || matriculas.length > 500) {
     throw createError({ statusCode: 400, message: 'El lote de matrículas no es válido.' })
