@@ -4,7 +4,7 @@ import { requireCampusFinancialMatricula } from '../../../../utils/local-central
 import { localCentralMatricula } from '../../../../utils/local-central-students'
 
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   const input = await readLocalCentralBody(event)
   const matricula = localCentralMatricula(input.matricula)
   await requireCampusFinancialMatricula(campus, matricula)
