@@ -1,12 +1,8 @@
-import { requestLocalCentralApi, usesLocalCentralApi } from './local-central-api'
-import { reservePaymentStockOverHttps, settlePaymentStockOverHttps } from './local-central-payment-stock'
 import type mysql from 'mysql2/promise'
-import { getDb, query, executeStatementTransaction, type SqlStatement } from './db'
+import { query, executeStatementTransaction, type SqlStatement } from './db'
 import { controlEscolarCentralQuery, getControlEscolarCentralDb } from './control-escolar-central'
 import { getTrustedAuthUser, type AuthSessionUser } from './auth-session'
 import { CONCEPTOS_PLANTELES_LIST, isConceptosPlantel } from '../../utils/constants'
-import { configuredLocalSystemPlantel } from './local-system-eligibility'
-import { localCentralStudentPlanteles } from './local-central-students'
 
 export type ConceptoStockStatus = 'uncontrolled' | 'available' | 'low' | 'out'
 export type StockSource = 'central' | 'bridge'
@@ -39,7 +35,6 @@ export type StockReservation = {
 
 const STOCK_TABLES = ['concepto_stock_settings', 'concepto_stock_balances', 'concepto_stock_movements']
 const DEFAULT_UNIT_LABEL = 'unidad'
-const OFFLINE_PAYMENT_SOURCE = 'aurora_local_offline_payment'
 
 const normalizePlantel = (value: unknown) => String(value || '').trim().toUpperCase()
 const visiblePlantelParams = () => CONCEPTOS_PLANTELES_LIST.map((plantel) => String(plantel).toUpperCase())
@@ -122,7 +117,7 @@ const localStockSchemaAvailable = async () => {
   }
 }
 
-export const readCentralStockSnapshots = async (input: { plantel?: unknown; conceptoIds?: number[] } = {}) => {
+const readCentralSnapshots = async (input: { plantel?: unknown; conceptoIds?: number[] } = {}) => {
   const plantel = normalizePlantel(input.plantel)
   const conceptoIds = Array.from(new Set((input.conceptoIds || []).map((id) => Number(id || 0)).filter((id) => id > 0)))
   const params: any[] = []
@@ -203,11 +198,7 @@ const readBridgeSnapshots = async (input: { plantel?: unknown; conceptoIds?: num
 
 export const readBestStockSnapshots = async (input: { plantel?: unknown; conceptoIds?: number[] } = {}) => {
   try {
-    const central = usesLocalCentralApi()
-      ? await requestLocalCentralApi<ConceptoStockSnapshot[]>('stockSnapshots', {
-          plantel: normalizePlantel(input.plantel), ids: input.conceptoIds || []
-        })
-      : await readCentralStockSnapshots(input)
+    const central = await readCentralSnapshots(input)
     return { source: 'central' as StockSource, snapshots: central }
   } catch (error: any) {
     if (!isMissingStockSchemaError(error)) console.warn('[Conceptos Stock] Stock central no disponible; usando espejo Bridge.', error?.message || error)
@@ -238,16 +229,14 @@ export const enrichConceptosWithStock = async (conceptos: any[], plantel: unknow
   }
 }
 
-type StockMovementFilter = { plantel?: unknown; conceptoId?: unknown; limit?: unknown }
-
-const queryStockMovements = async (read: typeof controlEscolarCentralQuery, input: StockMovementFilter) => {
+export const readStockMovements = async (input: { plantel?: unknown; conceptoId?: unknown; limit?: unknown } = {}) => {
   const plantel = normalizePlantel(input.plantel)
   const conceptoId = Number(input.conceptoId || 0)
   const limit = Math.min(300, Math.max(1, toInt(input.limit, 80)))
   const params: any[] = []
   const where: string[] = ['1 = 1']
   if (plantel) {
-    if (!isVisiblePlantel(plantel)) return []
+    if (!isVisiblePlantel(plantel)) return { source: 'bridge' as StockSource, movements: [] }
     where.push('plantel = ?')
     params.push(plantel)
   } else {
@@ -259,39 +248,27 @@ const queryStockMovements = async (read: typeof controlEscolarCentralQuery, inpu
     params.push(conceptoId)
   }
   params.push(limit)
-  return await read<any[]>(`
-    SELECT id, concepto_id, plantel, movement_type, quantity_delta, quantity_after, source_type, source_id,
-           documento, folio, matricula, note, created_at, created_by
-    FROM concepto_stock_movements
-    WHERE ${where.join(' AND ')}
-    ORDER BY id DESC
-    LIMIT ?
-  `, params)
-}
-
-export const readCentralStockMovements = (input: StockMovementFilter) => queryStockMovements(controlEscolarCentralQuery, input)
-
-export const readStockMovements = async (input: StockMovementFilter = {}) => {
-  const https = usesLocalCentralApi()
-  const campus = https ? configuredLocalSystemPlantel() : ''
-  const plantel = normalizePlantel(input.plantel) || campus
-  const empty = { source: 'bridge' as StockSource, movements: [] }
-  if ((plantel && !isVisiblePlantel(plantel)) || (https && (!campus || !localCentralStudentPlanteles(campus).includes(plantel)))) return empty
-
-  const filters = { ...input, plantel }
   try {
-    const movements = https
-      ? await requestLocalCentralApi<any[]>('stockMovements', {
-          plantel,
-          conceptoId: toInt(input.conceptoId),
-          limit: Math.min(300, Math.max(1, toInt(input.limit, 80)))
-        })
-      : await readCentralStockMovements(filters)
-    return { source: 'central' as StockSource, movements }
-  } catch (error: any) {
-    if (https && Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 500) throw error
-    if (!(await localStockSchemaAvailable())) return empty
-    return { source: 'bridge' as StockSource, movements: await queryStockMovements(query, filters) }
+    const rows = await controlEscolarCentralQuery<any[]>(`
+      SELECT id, concepto_id, plantel, movement_type, quantity_delta, quantity_after, source_type, source_id,
+             documento, folio, matricula, note, created_at, created_by
+      FROM concepto_stock_movements
+      WHERE ${where.join(' AND ')}
+      ORDER BY id DESC
+      LIMIT ?
+    `, params)
+    return { source: 'central' as StockSource, movements: rows }
+  } catch (error) {
+    if (!(await localStockSchemaAvailable())) return { source: 'bridge' as StockSource, movements: [] }
+    const rows = await query<any[]>(`
+      SELECT id, concepto_id, plantel, movement_type, quantity_delta, quantity_after, source_type, source_id,
+             documento, folio, matricula, note, created_at, created_by
+      FROM concepto_stock_movements
+      WHERE ${where.join(' AND ')}
+      ORDER BY id DESC
+      LIMIT ?
+    `, params)
+    return { source: 'bridge' as StockSource, movements: rows }
   }
 }
 
@@ -406,7 +383,7 @@ export const saveStockSettings = async (input: any, user: AuthSessionUser) => {
   `, [conceptoId, plantel])
 
   const synced = await syncCentralConceptosStockToBridgeBestEffort()
-  const snapshot = (await readCentralStockSnapshots({ plantel, conceptoIds: [conceptoId] }))[0] || uncontrolledStockSnapshot(conceptoId, plantel, 'central')
+  const snapshot = (await readCentralSnapshots({ plantel, conceptoIds: [conceptoId] }))[0] || uncontrolledStockSnapshot(conceptoId, plantel, 'central')
   return { ok: true, snapshot, synced }
 }
 
@@ -485,7 +462,7 @@ const stockMutation = async (input: any, user: AuthSessionUser, type: 'restock' 
   }
 
   const synced = await syncCentralConceptosStockToBridgeBestEffort()
-  const snapshot = (await readCentralStockSnapshots({ plantel, conceptoIds: [conceptoId] }))[0]
+  const snapshot = (await readCentralSnapshots({ plantel, conceptoIds: [conceptoId] }))[0]
   return { ok: true, snapshot, synced }
 }
 
@@ -506,186 +483,64 @@ export const assertStockAvailableForConcept = async (input: { conceptoId: unknow
   return snapshot
 }
 
-const STOCK_COMMIT_UNCERTAIN = 'STOCK_CENTRAL_COMMIT_UNCERTAIN'
-const stockReplayConflict = () => createError({ statusCode: 409, message: 'La referencia de stock ya pertenece a otro movimiento.' })
-
-const existingStockMovement = async (conn: mysql.PoolConnection, input: {
-  key: string; conceptoId: number; plantel: string; type: string; delta: number
-  document?: { documento: unknown; matricula: unknown }
-}) => {
-  const [rows] = await conn.query<any[]>(`
-    SELECT id, concepto_id, plantel, movement_type, quantity_delta, documento, matricula, folio
-    FROM concepto_stock_movements WHERE idempotency_key = ? LIMIT 1
-  `, [input.key])
-  const row = rows[0]
-  if (row && (Number(row.concepto_id) !== input.conceptoId || normalizePlantel(row.plantel) !== input.plantel ||
-              row.movement_type !== input.type || Number(row.quantity_delta) !== input.delta)) {
-    throw stockReplayConflict()
-  }
-  if (row && input.document && (String(row.documento ?? '') !== String(input.document.documento ?? '') ||
-                                String(row.matricula ?? '') !== String(input.document.matricula ?? ''))) {
-    throw stockReplayConflict()
-  }
-  return row
-}
-
-const commitCentralStock = async (conn: mysql.PoolConnection, plantel: string, conceptoId: number, key: string) => {
-  try {
-    await conn.commit()
-  } catch (cause) {
-    console.error('[Conceptos Stock] No se pudo confirmar el commit central.', { plantel, conceptoId, key })
-    throw createError({
-      statusCode: 503,
-      message: 'El resultado de la operación de stock aún no se pudo confirmar.',
-      data: { code: STOCK_COMMIT_UNCERTAIN },
-      cause,
-    })
-  }
-}
-
-const handleCentralStockFailure = async (conn: mysql.PoolConnection, error: any): Promise<never> => {
-  try { await conn.rollback() } catch { conn.destroy() }
-  if (error?.code === 'ER_DUP_ENTRY') throw stockReplayConflict()
-  throw error
-}
-
-const lockCentralStockBalance = async (conn: mysql.PoolConnection, conceptoId: number, plantel: string) => {
-  // A duplicate-key UPDATE obtains an exclusive record lock. INSERT IGNORE
-  // can leave concurrent writers holding shared locks before FOR UPDATE.
-  await conn.query(`INSERT INTO concepto_stock_balances (concepto_id, plantel, on_hand, reserved)
-    VALUES (?, ?, 0, 0) ON DUPLICATE KEY UPDATE concepto_id = concepto_id`, [conceptoId, plantel])
-  const [rows] = await conn.query<any[]>(`SELECT on_hand, reserved
-    FROM concepto_stock_balances WHERE concepto_id = ? AND plantel = ? FOR UPDATE`, [conceptoId, plantel])
-  return rows[0]
-}
-
-const refreshPaymentStockMirror = async (plantel: string, conceptoId: number) => {
-  if (!(await localStockSchemaAvailable())) return
-  const [snapshot] = await requestLocalCentralApi<ConceptoStockSnapshot[]>('stockSnapshots', { plantel, ids: [conceptoId] })
-  if (!snapshot || snapshot.plantel !== plantel || snapshot.concepto_id !== conceptoId) return
-
-  const conn = await getDb().getConnection()
-  try {
-    await conn.beginTransaction()
-    // Create or lock the settings row before checking for offline activity.
-    await conn.query(`
-      INSERT INTO concepto_stock_settings (concepto_id, plantel, stock_enabled)
-      VALUES (?, ?, 0) ON DUPLICATE KEY UPDATE concepto_id = concepto_id
-    `, [conceptoId, plantel])
-    const [localMovement] = await conn.query<any[]>(`
-      SELECT 1 FROM concepto_stock_movements WHERE concepto_id = ? AND plantel = ? AND source_type = ? LIMIT 1
-    `, [conceptoId, plantel, OFFLINE_PAYMENT_SOURCE])
-    const [legacyReceipt] = await conn.query<any[]>(`
-      SELECT 1 FROM referenciasdepago WHERE stock_concepto_id = ? AND stock_plantel = ? AND stock_source = 'bridge' LIMIT 1
-    `, [conceptoId, plantel])
-    if (localMovement.length || legacyReceipt.length) {
-      await conn.rollback()
-      return
-    }
-    await conn.query(`
-      UPDATE concepto_stock_settings SET stock_enabled = ?, unit_label = ?, reorder_point = ?, allow_negative = ?, activo = 1
-      WHERE concepto_id = ? AND plantel = ?
-    `, [snapshot.stock_enabled ? 1 : 0, snapshot.unit_label, snapshot.reorder_point, snapshot.allow_negative ? 1 : 0, conceptoId, plantel])
-    if (snapshot.on_hand !== null) {
-      await conn.query(`
-        INSERT INTO concepto_stock_balances (concepto_id, plantel, on_hand, reserved) VALUES (?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE on_hand = VALUES(on_hand), reserved = VALUES(reserved)
-      `, [conceptoId, plantel, snapshot.on_hand, snapshot.reserved])
-    }
-    await conn.commit()
-  } catch (error) {
-    try { await conn.rollback() } catch { conn.destroy() }
-    throw error
-  } finally {
-    conn.release()
-  }
-}
-
-const paymentMirrorRefreshes = new Map<string, Promise<void>>()
-export const schedulePaymentStockMirrorRefresh = (plantel: string, conceptoId: number) => {
-  const key = plantel + ':' + conceptoId
-  const refresh = Promise.resolve(paymentMirrorRefreshes.get(key))
-    .then(() => refreshPaymentStockMirror(plantel, conceptoId))
-    .catch(error => console.warn('[Conceptos Stock] No se actualizó el espejo local:', plantel, conceptoId, error?.message))
-    .finally(() => { if (paymentMirrorRefreshes.get(key) === refresh) paymentMirrorRefreshes.delete(key) })
-  paymentMirrorRefreshes.set(key, refresh)
-}
-
-export const paymentStockCapability = async () => {
-  try {
-    await ensureCentralStockSchema()
-    return { version: 1, ready: true }
-  } catch (error: any) {
-    if (Number(error?.statusCode) === 503) return { version: 1, ready: false }
-    throw error
-  }
-}
-
-const lockPaymentStockSettings = async (conn: mysql.PoolConnection, conceptoId: number, plantel: string) => {
-  const [rows] = await conn.query<any[]>(`
-    SELECT stock_enabled, allow_negative, activo FROM concepto_stock_settings
-    WHERE concepto_id = ? AND plantel = ? FOR UPDATE
-  `, [conceptoId, plantel])
-  return rows[0]
-}
-
-const reservePaymentStock = async (input: any, source: StockSource, fenced = false): Promise<StockReservation> => {
+const reserveCentral = async (input: any): Promise<StockReservation> => {
   const conceptoId = Number(input.conceptoId || 0)
   const plantel = normalizePlantel(input.plantel)
   const quantity = toPositiveInt(input.quantity, 1)
   const idempotencyKey = normalizeText(input.idempotencyKey, 160)
-  const conn = await (source === 'central' ? getControlEscolarCentralDb() : getDb()).getConnection()
+  const db = getControlEscolarCentralDb()
+  const conn = await db.getConnection()
   try {
     await conn.beginTransaction()
-    const setting = await lockPaymentStockSettings(conn, conceptoId, plantel)
-    if (fenced && await existingStockMovement(conn, {
-      key: `void:${idempotencyKey}`, conceptoId, plantel, type: 'payment_release', delta: 0,
-    })) {
-      throw createError({ statusCode: 409, message: 'La reserva de stock ya se liberó.' })
-    }
-    const existing = await existingStockMovement(conn, {
-      key: idempotencyKey, conceptoId, plantel, type: 'payment_consume', delta: -quantity,
-      document: { documento: input.documento || null, matricula: input.matricula || null }
-    })
-    if (existing) {
-      const released = await existingStockMovement(conn, {
-        key: `release:${idempotencyKey}`, conceptoId, plantel, type: 'payment_release', delta: quantity,
-      })
-      if (released) throw createError({ statusCode: 409, message: 'La reserva de stock ya se liberó.' })
+    const [settingsRows] = await conn.query<any[]>(`
+      SELECT stock_enabled, allow_negative, reorder_point
+      FROM concepto_stock_settings
+      WHERE concepto_id = ? AND plantel = ? AND IFNULL(activo, 1) = 1
+      FOR UPDATE
+    `, [conceptoId, plantel])
+    const setting = settingsRows[0]
+    if (!setting || Number(setting.stock_enabled || 0) === 0) {
       await conn.rollback()
-      return { controlled: true, source, concepto_id: conceptoId, plantel, quantity, movement_id: Number(existing.id), idempotency_key: idempotencyKey }
-    }
-    if (!setting || Number(setting.activo ?? 1) !== 1 || Number(setting.stock_enabled || 0) === 0) {
-      await conn.rollback()
-      return { controlled: false, source, concepto_id: conceptoId, plantel, quantity: 0 }
+      return { controlled: false, source: 'central', concepto_id: conceptoId, plantel, quantity: 0 }
     }
 
-    const balance = await lockCentralStockBalance(conn, conceptoId, plantel)
-    const current = Number(balance?.on_hand || 0)
-    const reserved = Number(balance?.reserved || 0)
+    await conn.query(`INSERT IGNORE INTO concepto_stock_balances (concepto_id, plantel, on_hand, reserved) VALUES (?, ?, 0, 0)`, [conceptoId, plantel])
+    const [balanceRows] = await conn.query<any[]>(`
+      SELECT on_hand, reserved
+      FROM concepto_stock_balances
+      WHERE concepto_id = ? AND plantel = ?
+      FOR UPDATE
+    `, [conceptoId, plantel])
+    const current = Number(balanceRows[0]?.on_hand || 0)
+    const reserved = Number(balanceRows[0]?.reserved || 0)
     const available = current - reserved
     if (Number(setting.allow_negative || 0) === 0 && available < quantity) {
       throw createError({ statusCode: 409, message: `Stock insuficiente. Disponible: ${Math.max(0, available)}.` })
     }
 
     const next = current - quantity
+    await conn.query(`
+      UPDATE concepto_stock_balances
+      SET on_hand = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE concepto_id = ? AND plantel = ?
+    `, [next, conceptoId, plantel])
     const [movementResult] = await conn.query<any>(`
       INSERT INTO concepto_stock_movements
         (concepto_id, plantel, movement_type, quantity_delta, quantity_after, source_type, source_id, documento, matricula, note, idempotency_key, created_by)
-      VALUES (?, ?, 'payment_consume', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [conceptoId, plantel, -quantity, next, source === 'bridge' ? OFFLINE_PAYMENT_SOURCE : 'payment', idempotencyKey, input.documento || null, input.matricula || null, input.note || null, idempotencyKey, input.userEmail || null])
+      VALUES (?, ?, 'payment_consume', ?, ?, 'payment', ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)
+    `, [conceptoId, plantel, -quantity, next, idempotencyKey, input.documento || null, input.matricula || null, input.note || null, idempotencyKey, input.userEmail || null])
     const movementId = Number(movementResult?.insertId || 0) || null
-    await conn.query(`UPDATE concepto_stock_balances SET on_hand = ?, last_movement_id = ?, updated_at = CURRENT_TIMESTAMP WHERE concepto_id = ? AND plantel = ?`, [next, movementId, conceptoId, plantel])
-    await commitCentralStock(conn, plantel, conceptoId, idempotencyKey)
-    return { controlled: true, source, concepto_id: conceptoId, plantel, quantity, movement_id: movementId, idempotency_key: idempotencyKey }
+    await conn.query(`UPDATE concepto_stock_balances SET last_movement_id = ? WHERE concepto_id = ? AND plantel = ?`, [movementId, conceptoId, plantel])
+    await conn.commit()
+    return { controlled: true, source: 'central', concepto_id: conceptoId, plantel, quantity, movement_id: movementId, idempotency_key: idempotencyKey }
   } catch (error) {
-    return await handleCentralStockFailure(conn, error)
+    await conn.rollback()
+    throw error
   } finally {
     conn.release()
   }
 }
-
-export const reserveCentralPaymentStock = (input: any) => reservePaymentStock(input, 'central', true)
 
 const reserveBridge = async (input: any): Promise<StockReservation> => {
   const conceptoId = Number(input.conceptoId || 0)
@@ -726,22 +581,11 @@ export const reserveStockForPayment = async (input: any): Promise<StockReservati
   const conceptoId = Number(input?.conceptoId || 0)
   const plantel = normalizePlantel(input?.plantel)
   if (!conceptoId || !plantel || !isVisiblePlantel(plantel)) return { controlled: false, source: 'bridge', concepto_id: conceptoId, plantel, quantity: 0 }
-  if (usesLocalCentralApi()) {
-    const result = await reservePaymentStockOverHttps({
-      action: 'reserve', conceptoId, plantel, key: input.idempotencyKey, matricula: input.matricula,
-      documento: Number(input.documento), userEmail: input.userEmail, note: input.note,
-    })
-    if (result) return result
-    if (!(await localStockSchemaAvailable())) {
-      throw createError({ statusCode: 503, message: 'No se pudo comprobar el stock del plantel.' })
-    }
-    return await reservePaymentStock(input, 'bridge')
-  }
   try {
-    return await reservePaymentStock(input, 'central')
+    return await reserveCentral(input)
   } catch (error: any) {
     const statusCode = Number(error?.statusCode || error?.status || 0)
-    if ((statusCode >= 400 && statusCode < 500) || error?.data?.code === STOCK_COMMIT_UNCERTAIN) throw error
+    if (statusCode >= 400 && statusCode < 500) throw error
     if (!isMissingStockSchemaError(error)) console.warn('[Conceptos Stock] Reserva central no disponible; usando bridge.', error?.message || error)
     if (!(await localStockSchemaAvailable())) {
       if (isMissingStockSchemaError(error)) return { controlled: false, source: 'bridge', concepto_id: conceptoId, plantel, quantity: 0 }
@@ -751,69 +595,23 @@ export const reserveStockForPayment = async (input: any): Promise<StockReservati
   }
 }
 
-const releasePaymentStock = async (reservation: StockReservation, reason: string, source: StockSource, fenced = false) => {
+const releaseCentral = async (reservation: StockReservation, reason: string) => {
   if (!reservation.controlled || !reservation.quantity || !reservation.idempotency_key) return
-  const conn = await (source === 'central' ? getControlEscolarCentralDb() : getDb()).getConnection()
+  const db = getControlEscolarCentralDb()
+  const conn = await db.getConnection()
   try {
     await conn.beginTransaction()
-    const { concepto_id: conceptoId, plantel, quantity, idempotency_key: reservationKey } = reservation
-    if (fenced) await lockPaymentStockSettings(conn, conceptoId, plantel)
     const [balanceRows] = await conn.query<any[]>(`SELECT on_hand FROM concepto_stock_balances WHERE concepto_id = ? AND plantel = ? FOR UPDATE`, [reservation.concepto_id, reservation.plantel])
-    const key = `release:${reservationKey}`
-    const existing = await existingStockMovement(conn, { key, conceptoId, plantel, type: 'payment_release', delta: quantity })
-    if (existing) {
-      await conn.rollback()
-      return
-    }
-    if (fenced) {
-      const original = await existingStockMovement(conn, {
-        key: reservationKey, conceptoId, plantel, type: 'payment_consume', delta: -quantity,
-      })
-      if (original?.folio) throw stockReplayConflict()
-      if (!original) {
-        const voidKey = `void:${reservationKey}`
-        const tombstone = await existingStockMovement(conn, { key: voidKey, conceptoId, plantel, type: 'payment_release', delta: 0 })
-        if (!tombstone) {
-          await conn.query(`INSERT INTO concepto_stock_movements
-            (concepto_id, plantel, movement_type, quantity_delta, quantity_after, source_type, source_id, note, idempotency_key, created_by)
-            VALUES (?, ?, 'payment_release', 0, ?, 'payment', ?, ?, ?, 'system')`,
-            [conceptoId, plantel, Number(balanceRows[0]?.on_hand || 0), reservationKey, reason, voidKey])
-        }
-        await commitCentralStock(conn, plantel, conceptoId, voidKey)
-        return
-      }
-    }
     const next = Number(balanceRows[0]?.on_hand || 0) + reservation.quantity
-    await conn.query(`INSERT INTO concepto_stock_movements
+    await conn.query(`UPDATE concepto_stock_balances SET on_hand = ?, updated_at = CURRENT_TIMESTAMP WHERE concepto_id = ? AND plantel = ?`, [next, reservation.concepto_id, reservation.plantel])
+    await conn.query(`INSERT IGNORE INTO concepto_stock_movements
       (concepto_id, plantel, movement_type, quantity_delta, quantity_after, source_type, source_id, note, idempotency_key, created_by)
-      VALUES (?, ?, 'payment_release', ?, ?, ?, ?, ?, ?, 'system')`,
-      [conceptoId, plantel, quantity, next, source === 'bridge' ? OFFLINE_PAYMENT_SOURCE : 'payment', reservationKey, reason, key])
-    await conn.query(`UPDATE concepto_stock_balances SET on_hand = ?, updated_at = CURRENT_TIMESTAMP WHERE concepto_id = ? AND plantel = ?`, [next, conceptoId, plantel])
-    await commitCentralStock(conn, plantel, conceptoId, key)
+      VALUES (?, ?, 'payment_release', ?, ?, 'payment', ?, ?, ?, 'system')`,
+      [reservation.concepto_id, reservation.plantel, reservation.quantity, next, reservation.idempotency_key, reason, `release:${reservation.idempotency_key}`])
+    await conn.commit()
   } catch (error) {
-    return await handleCentralStockFailure(conn, error)
-  } finally {
-    conn.release()
-  }
-}
-
-export const releaseCentralPaymentStock = (reservation: StockReservation) =>
-  releasePaymentStock(reservation, 'Pago local no confirmado', 'central', true)
-
-export const finalizeCentralPaymentStock = async (reservation: StockReservation, folio: number) => {
-  const { concepto_id: conceptoId, plantel, quantity, idempotency_key: key, movement_id: movementId } = reservation
-  if (!key || !movementId) throw stockReplayConflict()
-  const conn = await getControlEscolarCentralDb().getConnection()
-  try {
-    await conn.beginTransaction()
-    await lockPaymentStockSettings(conn, conceptoId, plantel)
-    const original = await existingStockMovement(conn, { key, conceptoId, plantel, type: 'payment_consume', delta: -quantity })
-    const released = await existingStockMovement(conn, { key: `release:${key}`, conceptoId, plantel, type: 'payment_release', delta: quantity })
-    if (released || Number(original?.id) !== movementId || (original.folio && Number(original.folio) !== folio)) throw stockReplayConflict()
-    await conn.query(`UPDATE concepto_stock_movements SET folio = ?, source_id = ? WHERE id = ?`, [folio, String(folio), movementId])
-    await commitCentralStock(conn, plantel, conceptoId, key)
-  } catch (error) {
-    return await handleCentralStockFailure(conn, error)
+    await conn.rollback()
+    throw error
   } finally {
     conn.release()
   }
@@ -836,19 +634,8 @@ const releaseBridge = async (reservation: StockReservation, reason: string) => {
 export const releaseStockReservation = async (reservation: StockReservation, reason = 'Pago no confirmado') => {
   if (!reservation.controlled) return
   try {
-    if (usesLocalCentralApi()) {
-      if (reservation.source === 'central' && reservation.idempotency_key) {
-        await settlePaymentStockOverHttps({
-          action: 'release', conceptoId: reservation.concepto_id, plantel: reservation.plantel, key: reservation.idempotency_key,
-        })
-      } else if (reservation.source === 'bridge') {
-        await releasePaymentStock(reservation, reason, 'bridge', true)
-      }
-    } else if (reservation.source === 'central') {
-      await releasePaymentStock(reservation, reason, 'central')
-    } else {
-      await releaseBridge(reservation, reason)
-    }
+    if (reservation.source === 'central') await releaseCentral(reservation, reason)
+    else await releaseBridge(reservation, reason)
   } catch (error) {
     console.error('[Conceptos Stock] No se pudo liberar reserva de stock:', error)
   }
@@ -858,62 +645,16 @@ export const finalizeStockReservation = async (reservation: StockReservation, fo
   if (!reservation.controlled || !folio || !reservation.movement_id) return
   const sql = `UPDATE concepto_stock_movements SET folio = ?, source_id = ? WHERE id = ?`
   try {
-    if (reservation.source === 'bridge') {
-      await query(sql, [folio, String(folio), reservation.movement_id])
-    } else if (usesLocalCentralApi()) {
-      if (!reservation.idempotency_key) throw stockReplayConflict()
-      await settlePaymentStockOverHttps({
-        action: 'finalize', conceptoId: reservation.concepto_id, plantel: reservation.plantel,
-        key: reservation.idempotency_key, movementId: reservation.movement_id, folio,
-      })
-      schedulePaymentStockMirrorRefresh(reservation.plantel, reservation.concepto_id)
-    } else {
+    if (reservation.source === 'central') {
       await controlEscolarCentralQuery(sql, [folio, String(folio), reservation.movement_id])
       syncCentralConceptosStockToBridgeBestEffort().catch(() => {})
+    } else {
+      await query(sql, [folio, String(folio), reservation.movement_id])
     }
   } catch (error) {
     console.warn('[Conceptos Stock] No se pudo finalizar movimiento de stock:', error)
   }
 }
-
-const applyPaymentStockCancellation = async (pago: any, user: Partial<AuthSessionUser>, conceptoId: number, plantel: string, quantity: number, source: StockSource, requireMovement = false) => {
-  const idempotencyKey = `cancel:${pago.folio}:${conceptoId}:${plantel}`
-  const conn = await (source === 'central' ? getControlEscolarCentralDb() : getDb()).getConnection()
-  try {
-    await conn.beginTransaction()
-    if (requireMovement) {
-      await lockPaymentStockSettings(conn, conceptoId, plantel)
-      const [rows] = await conn.query<any[]>(`
-        SELECT folio FROM concepto_stock_movements
-        WHERE id = ? AND concepto_id = ? AND plantel = ? AND movement_type = 'payment_consume'
-          AND quantity_delta = ? AND documento = ? AND UPPER(TRIM(matricula)) = UPPER(TRIM(?))
-        FOR UPDATE
-      `, [pago.stock_movement_id, conceptoId, plantel, -quantity, pago.documento, pago.matricula])
-      if (!rows.length || (rows[0].folio && Number(rows[0].folio) !== Number(pago.folio))) throw stockReplayConflict()
-    }
-    const balance = await lockCentralStockBalance(conn, conceptoId, plantel)
-    const existing = await existingStockMovement(conn, { key: idempotencyKey, conceptoId, plantel, type: 'payment_cancel_restore', delta: quantity })
-    if (existing) {
-      await conn.rollback()
-      return { restored: true, source }
-    }
-    const next = Number(balance?.on_hand || 0) + quantity
-    const [movementResult] = await conn.query<any>(`INSERT INTO concepto_stock_movements
-      (concepto_id, plantel, movement_type, quantity_delta, quantity_after, source_type, source_id, documento, folio, matricula, note, idempotency_key, created_by)
-      VALUES (?, ?, 'payment_cancel_restore', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [conceptoId, plantel, quantity, next, source === 'bridge' ? OFFLINE_PAYMENT_SOURCE : 'payment_cancel', String(pago.folio), pago.documento || null, pago.folio || null, pago.matricula || null, 'Cancelación de pago', idempotencyKey, user.email || user.name || 'Sistema'])
-    await conn.query(`UPDATE concepto_stock_balances SET on_hand = ?, last_movement_id = ?, updated_at = CURRENT_TIMESTAMP WHERE concepto_id = ? AND plantel = ?`, [next, Number(movementResult?.insertId || 0) || null, conceptoId, plantel])
-    await commitCentralStock(conn, plantel, conceptoId, idempotencyKey)
-    return { restored: true, source }
-  } catch (error) {
-    return await handleCentralStockFailure(conn, error)
-  } finally {
-    conn.release()
-  }
-}
-
-export const cancelCentralPaymentStock = (pago: any, conceptoId: number, plantel: string, quantity: number) =>
-  applyPaymentStockCancellation(pago, { name: 'Aurora Local' }, conceptoId, plantel, quantity, 'central', true)
 
 export const restoreStockForCanceledPayment = async (pago: any, user: AuthSessionUser) => {
   const stockControlled = Number(pago?.stock_controlled || 0) === 1
@@ -923,24 +664,37 @@ export const restoreStockForCanceledPayment = async (pago: any, user: AuthSessio
   if (!stockControlled || !conceptoId || !plantel || !isVisiblePlantel(plantel)) return { restored: false }
 
   const idempotencyKey = `cancel:${pago.folio}:${conceptoId}:${plantel}`
-  if (usesLocalCentralApi()) {
-    if (pago.stock_source === 'bridge') {
-      return await applyPaymentStockCancellation(pago, user, conceptoId, plantel, quantity, 'bridge', true)
+  const applyCentral = async () => {
+    await ensureCentralStockSchema()
+    const db = getControlEscolarCentralDb()
+    const conn = await db.getConnection()
+    try {
+      await conn.beginTransaction()
+      await conn.query(`INSERT IGNORE INTO concepto_stock_balances (concepto_id, plantel, on_hand, reserved) VALUES (?, ?, 0, 0)`, [conceptoId, plantel])
+      const [balanceRows] = await conn.query<any[]>(`SELECT on_hand FROM concepto_stock_balances WHERE concepto_id = ? AND plantel = ? FOR UPDATE`, [conceptoId, plantel])
+      const next = Number(balanceRows[0]?.on_hand || 0) + quantity
+      await conn.query(`UPDATE concepto_stock_balances SET on_hand = ?, updated_at = CURRENT_TIMESTAMP WHERE concepto_id = ? AND plantel = ?`, [next, conceptoId, plantel])
+      const [movementResult] = await conn.query<any>(`INSERT INTO concepto_stock_movements
+        (concepto_id, plantel, movement_type, quantity_delta, quantity_after, source_type, source_id, documento, folio, matricula, note, idempotency_key, created_by)
+        VALUES (?, ?, 'payment_cancel_restore', ?, ?, 'payment_cancel', ?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`,
+        [conceptoId, plantel, quantity, next, String(pago.folio), pago.documento || null, pago.folio || null, pago.matricula || null, 'Cancelación de pago', idempotencyKey, user.email || user.name || 'Sistema'])
+      await conn.query(`UPDATE concepto_stock_balances SET last_movement_id = ? WHERE concepto_id = ? AND plantel = ?`, [Number(movementResult?.insertId || 0) || null, conceptoId, plantel])
+      await conn.commit()
+      return { restored: true, source: 'central' as StockSource }
+    } catch (error) {
+      await conn.rollback()
+      throw error
+    } finally {
+      conn.release()
     }
-    await settlePaymentStockOverHttps({
-      action: 'cancel', conceptoId, plantel, folio: Number(pago.folio), movementId: Number(pago.stock_movement_id),
-    })
-    schedulePaymentStockMirrorRefresh(plantel, conceptoId)
-    return { restored: true, source: 'central' as StockSource }
   }
 
   try {
-    await ensureCentralStockSchema()
-    const result = await applyPaymentStockCancellation(pago, user, conceptoId, plantel, quantity, 'central')
+    const result = await applyCentral()
     syncCentralConceptosStockToBridgeBestEffort().catch(() => {})
     return result
   } catch (error: any) {
-    if (error?.data?.code === STOCK_COMMIT_UNCERTAIN || Number(error?.statusCode) === 409) throw error
     if (!(await localStockSchemaAvailable())) throw error
     await query(`INSERT IGNORE INTO concepto_stock_balances (concepto_id, plantel, on_hand, reserved) VALUES (?, ?, 0, 0)`, [conceptoId, plantel])
     const [balance] = await query<any[]>(`SELECT on_hand FROM concepto_stock_balances WHERE concepto_id = ? AND plantel = ? LIMIT 1`, [conceptoId, plantel])

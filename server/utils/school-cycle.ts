@@ -1,4 +1,3 @@
-import { requestLocalCentralApi, usesLocalCentralApi } from './local-central-api'
 import { automaticSchoolCycleKey, formatCicloLabel, normalizeCicloKey } from '../../shared/utils/ciclo'
 import { controlEscolarCentralQuery } from './control-escolar-central'
 
@@ -13,12 +12,6 @@ export type InstitutionalSchoolCycle = {
   source: 'configured' | 'calendar'
   schoolYears: Array<{ value: string; label: string; isCurrent: boolean }>
 }
-
-export const readCentralSchoolCycleRows = () => controlEscolarCentralQuery<SchoolCycleRow[]>(`
-  SELECT CAST(cycle_name AS CHAR) AS cycle_name, is_current
-  FROM config_school_cycles
-  ORDER BY cycle_name DESC
-`)
 
 const CACHE_TTL_MS = 60_000
 let cached: { expiresAt: number; value: InstitutionalSchoolCycle } | null = null
@@ -38,9 +31,11 @@ export const readInstitutionalSchoolCycle = async (force = false): Promise<Insti
   const automatic = automaticSchoolCycleKey()
   let rows: SchoolCycleRow[] = []
   try {
-    rows = usesLocalCentralApi()
-      ? await requestLocalCentralApi<SchoolCycleRow[]>('schoolCycles')
-      : await readCentralSchoolCycleRows()
+    rows = await controlEscolarCentralQuery<SchoolCycleRow[]>(`
+      SELECT CAST(cycle_name AS CHAR) AS cycle_name, is_current
+      FROM config_school_cycles
+      ORDER BY cycle_name DESC
+    `)
   } catch {
     rows = []
   }
