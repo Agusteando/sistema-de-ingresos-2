@@ -1,4 +1,4 @@
-import { runWithBridgeAgentId, query } from "../../../utils/db";
+import { runWithBridgeAgentId, query, getDbTransport } from "../../../utils/db";
 import { automaticSchoolCycleKey, normalizeCicloKey } from "../../../../shared/utils/ciclo";
 import {
   isInProjectedPlantelScopeForCiclo,
@@ -43,7 +43,7 @@ const cicloInClause = (values: string[]) => values.map(() => "?").join(",");
 const truthyFlag = (value: unknown) =>
   ["1", "true", "si", "sí", "yes", "on"].includes(String(value ?? "").trim().toLowerCase());
 
-export const loadStudentDebts = (event: any, overrides: { matricula?: string; ciclo?: string } = {}) =>
+export const loadStudentDebts = (event: any, overrides: { matricula?: string; ciclo?: string; accountRead?: boolean } = {}) =>
   runWithBridgeAgentId(event.context.dbBridgeAgentId, async () => {
     const matricula = overrides.matricula || event.context.params?.matricula;
     const { ciclo = automaticSchoolCycleKey(), fechaPago = "" } = overrides.ciclo
@@ -55,7 +55,22 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
 
     const normalizedMatricula = matricula.trim();
     const cicloValues = cicloQueryValues(cicloKey);
+    let stage = 'start';
+    let stageAt = Date.now();
+    const mark = (nextStage: string) => {
+      if (!overrides.accountRead) return;
+      const now = Date.now();
+      console.info('[AccountStateStage]', JSON.stringify({
+        requestId: String(event.context.auroraRequestId || ''),
+        plantel: String(event.context.dbBridgeAgentId || event.context.user?.active_plantel || ''),
+        transport: getDbTransport(),
+        stage: nextStage, previousStage: stage, previousMs: now - stageAt,
+      }));
+      stage = nextStage;
+      stageAt = now;
+    };
 
+    mark('documentos');
     const documentos = await query<any[]>(
       `
     SELECT
@@ -70,6 +85,7 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
       [normalizedMatricula, ...cicloValues],
     );
 
+    mark('pagos');
     const pagosRows = await query<any[]>(
       `
     SELECT folio, folio_plantel, documento, mes, mesReal, recargo, monto, fecha, fecha_original, fecha_modificada_at, fecha_modificada_por, formaDePago, concepto, conceptoNombre, estatus, depurado, depurado_por, depurado_fecha, pago_otro_plantel, plantel_pago
@@ -98,6 +114,7 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
       }
     }
 
+    mark('student-scope');
     const [studentRef] = await query<any[]>(
       `SELECT matricula, plantel, nivel as nivelBase, grado as gradoBase, ciclo as cicloBase FROM base WHERE matricula = ? LIMIT 1`,
       [normalizedMatricula],
@@ -169,6 +186,7 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
       });
     }
 
+    mark('document-periods');
     let periodRows: any[] = [];
     if (documentos.length) {
       try {
@@ -193,11 +211,12 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
       }
     }
 
+    mark('financial-concepts');
     const conceptMap = await loadFinancialConceptMap([
       ...documentos.map((doc) => doc.concepto),
       ...periodRows.map((period) => period.concepto_id),
       ...pagosRows.map((payment) => payment.concepto),
-    ], cicloKey);
+    ], cicloKey, { accountRead: overrides.accountRead });
 
     documentos.forEach((doc) => {
       doc.conceptoNombre = resolveConceptDisplayName(doc.conceptoNombre, doc.concepto, conceptMap);
@@ -231,11 +250,13 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
     });
 
     const debtRowsByDocumentMes = new Map<string, any>();
+    mark('recargo-policies');
     const recargoPolicyByConcept = await loadRecargoPolicies([
       ...documentos.map((doc) => doc.concepto),
       ...periodRows.map((period) => period.concepto_id),
     ]);
 
+    mark('db-clock');
     const debts = [];
     const [dbClock] = await query<any[]>(
       `SELECT DATE_FORMAT(CURRENT_DATE(), '%Y-%m-%d') AS currentDate`,
@@ -246,12 +267,14 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
       throw createError({ statusCode: 400, message: 'La fecha del pago no es válida.' });
     }
     const currentDateKey = requestedDateKey || dbCurrentDateKey;
+    mark('cobranza-convention');
     const activeConvention = await loadActiveCobranzaConvention({
       matricula: normalizedMatricula,
       ciclo: cicloKey,
       currentDate: currentDateKey,
     });
 
+    mark('calculate');
     for (const doc of documentos) {
       const isEventual = truthyFlag(doc.eventual);
       const beca = parseFloat(doc.beca) || 0;
@@ -619,7 +642,8 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
     const stockConceptIds = Array.from(new Set(debts
       .map((debt: any) => Number(debt.conceptoId || debt.concepto || 0))
       .filter((id: number) => id > 0)));
-    const stockPayload = await readBestStockSnapshots({ plantel: stockPlantel, conceptoIds: stockConceptIds });
+    mark('stock');
+    const stockPayload = await readBestStockSnapshots({ plantel: stockPlantel, conceptoIds: stockConceptIds }, { accountRead: overrides.accountRead });
     const stockByConcept = stockMapByConceptId(stockPayload.snapshots);
 
     debts.forEach((debt: any) => {
@@ -650,7 +674,8 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
       renderedConceptosCount: uniqueDebts.length,
     });
 
+    mark('complete');
     return uniqueDebts;
   });
 
-export default defineEventHandler((event) => loadStudentDebts(event));
+export default defineEventHandler((event) => loadStudentDebts(event, { accountRead: true }));
