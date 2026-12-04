@@ -43,7 +43,7 @@ export const reservePaymentStockOverHttps = async (input: Reserve): Promise<Stoc
     const capability = await requestLocalCentralApi<{ version: number; ready: boolean }>('stockPayment')
     if (capability?.version !== 1 || capability.ready !== true) return null
   } catch (error: any) {
-    if (error?.code === centralApiErrorCode.unavailable ||
+    if (error?.code === centralApiErrorCode.unavailable || error?.code === centralApiErrorCode.configuration ||
         (error?.code === centralApiErrorCode.rejected && [404, 405].includes(error.statusCode))) return null
     throw error
   }
