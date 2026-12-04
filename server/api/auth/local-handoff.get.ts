@@ -10,7 +10,7 @@ import {
   normalizePlantel,
   parsePlanteles
 } from '../../utils/auth-session'
-import { findExternalAuthUserByEmail } from '../../utils/external-users'
+import { requestLocalCentralApi } from '../../utils/local-central-api'
 import { clearImpersonationCookies } from '../../utils/impersonation-session'
 import { isLocalSystemRuntime, requestLocalSystemManager } from '../../utils/local-system-manager'
 
@@ -270,7 +270,7 @@ export default defineEventHandler(async (event) => {
 
   const email = String(payload.email || '').trim().toLowerCase()
   const seededSuperAdmin = SEEDED_SUPERADMIN_EMAILS.has(email)
-  const centralUser = await findExternalAuthUserByEmail(email)
+  const centralUser = await requestLocalCentralApi<{ role: string; plantel: string; displayName: string; username: string; ingresosBlocked: boolean; ingresos_blocked: number } | null>('handoffUser', { email })
 
   if (!centralUser && !seededSuperAdmin) {
     throw createError({ statusCode: 403, message: 'La cuenta ya no tiene acceso al sistema.' })

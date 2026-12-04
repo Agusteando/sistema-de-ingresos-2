@@ -1,7 +1,6 @@
-import { requestLocalCentralApi, usesLocalCentralApi } from '../../utils/local-central-api'
+import { requestLocalCentralApi } from '../../utils/local-central-api'
 import { timingSafeEqual } from 'node:crypto'
 import { getDbTransport, runRawSqlStatement } from '../../utils/db'
-import { controlEscolarCentralQuery } from '../../utils/control-escolar-central'
 import { shouldCheckCentralForLocalHealth } from '../../utils/local-system-health-compat.mjs'
 
 const DEFAULT_PROBE_TIMEOUT_MS = 2500
@@ -75,9 +74,7 @@ export default defineEventHandler(async (event) => {
   )
   const checkCentral = shouldCheckCentralForLocalHealth(getQuery(event).central)
   const centralProbe = checkCentral
-    ? await runProbe<any[]>('Base central', () => usesLocalCentralApi()
-      ? requestLocalCentralApi<any[]>('health')
-      : controlEscolarCentralQuery<any[]>('SELECT 1 AS ok, DATABASE() AS databaseName'))
+    ? await runProbe<any[]>('Aurora Central HTTPS', () => requestLocalCentralApi<any[]>('health'))
     : { result: null as any[] | null, error: '', latencyMs: 0 }
 
   const localRow = Array.isArray(localProbe.result) ? localProbe.result[0] : null

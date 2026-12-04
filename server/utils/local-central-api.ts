@@ -2,7 +2,9 @@ import { createError, getHeader, getRequestWebStream, setResponseHeader, type H3
 import { isLocalSystemRuntime } from './local-system-manager'
 import { createLocalCentralClient, localCentralPaths, verifyLocalCentralCredential } from './local-central-contract.mjs'
 
-export const usesLocalCentralApi = () => isLocalSystemRuntime() && process.env.LOCAL_SYSTEM_CENTRAL_TRANSPORT === 'https'
+// Local has no legacy SQL transport. Missing HTTPS credentials mean offline,
+// never a fallback to the central MySQL connection.
+export const usesLocalCentralApi = () => isLocalSystemRuntime()
 
 let localClient: ReturnType<typeof createLocalCentralClient> | undefined
 export const requestLocalCentralApi = async <T>(operation: keyof typeof localCentralPaths, payload?: object): Promise<T> => {

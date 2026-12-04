@@ -1,4 +1,6 @@
 import mysql from 'mysql2/promise'
+import { isLocalSystemRuntime } from './local-system-manager'
+import { assertCloudCentralMysql } from './central-mysql-boundary.mjs'
 
 type RuntimeCentralDbConfig = {
   controlEscolarMysqlHost?: string
@@ -99,6 +101,7 @@ const assertCentralStatementIsDataOnly = (sql: string) => {
 }
 
 export const getControlEscolarCentralDb = () => {
+  assertCloudCentralMysql(isLocalSystemRuntime())
   if (!controlEscolarPool) {
     const config = getConfig()
     const host = requiredValue(runtimeValue('CONTROL_ESCOLAR_MYSQL_HOST', config.controlEscolarMysqlHost), 'CONTROL_ESCOLAR_MYSQL_HOST')
@@ -208,6 +211,7 @@ export const withControlEscolarCentralConnection = async <T>(
 }
 
 export const getCentralTableColumns = async (tableName: string) => {
+  assertCloudCentralMysql(isLocalSystemRuntime())
   const normalized = String(tableName || '').trim()
   if (!normalized) return new Set<string>()
 
