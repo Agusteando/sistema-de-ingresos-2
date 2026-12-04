@@ -1,5 +1,6 @@
 import { requestLocalCentralApi, usesLocalCentralApi } from './local-central-api'
-import { query, executeStatementTransaction, type SqlStatement } from './db'
+import { query, executeStatementTransaction, getDbTransport, type SqlStatement } from './db'
+import { isLocalSystemRuntime } from './local-system-manager'
 import { controlEscolarCentralQuery, getControlEscolarCentralDb, getCentralTableColumns } from './control-escolar-central'
 import { getTrustedAuthUser, type AuthSessionUser } from './auth-session'
 import { automaticSchoolCycleKey, normalizeCicloKey } from '../../shared/utils/ciclo'
@@ -515,6 +516,17 @@ export const readBestConceptosConfig = async () => {
     if (local && (local.mappings.length || local.cycles.length)) return local
     throw error
   }
+}
+
+// Student startup only consumes cycle/mapping data, never the administrative catalog.
+// In Local, the campus mirror is the operational source; do not wait on central
+// or perform a central-to-campus write in this foreground read. Existing full
+// catalog and explicit synchronization paths retain their current behavior.
+export const readEnrollmentOnlyConfigPayload = async () => {
+  if (isLocalSystemRuntime() && getDbTransport() === 'direct') {
+    return buildConceptosConfigPayload(await readLocalConceptosConfig())
+  }
+  return buildConceptosConfigPayload(await readBestConceptosConfig())
 }
 
 export const readBestConceptosConfigPayload = async () => {
