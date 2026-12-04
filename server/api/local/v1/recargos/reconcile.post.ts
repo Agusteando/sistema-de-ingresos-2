@@ -3,7 +3,7 @@ import { readLocalCentralBody, requireLocalCentralCampus } from '../../../../uti
 import { reconcileCentralRecargoPolicy } from '../../../../utils/recargo-config'
 
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   const body = await readLocalCentralBody(event)
   const { conceptoId, token } = body
   if (Object.keys(body).length !== 2 || typeof conceptoId !== 'number' || !Number.isSafeInteger(conceptoId) ||

@@ -6,7 +6,7 @@ import { readLocalCentralBody, requireLocalCentralCampus } from '../../../../uti
 // This named operation exposes only the authorization projection, never a password
 // or user directory. Scope normal accounts to the authenticated campus.
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   const { email: input } = await readLocalCentralBody(event)
   const email = typeof input === 'string' ? input.trim().toLowerCase() : ''
   if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email)) {

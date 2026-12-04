@@ -3,7 +3,7 @@ import { readLocalCentralBody, requireLocalCentralCampus } from '../../../../uti
 import { localCentralMatricula, localCentralStudentPlanteles } from '../../../../utils/local-central-students'
 
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   const { matricula } = await readLocalCentralBody(event)
   return { data: await fetchCentralMatriculaOverlay(localCentralMatricula(matricula), localCentralStudentPlanteles(campus)) }
 })

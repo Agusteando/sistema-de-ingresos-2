@@ -3,7 +3,7 @@ import { localCentralMatricula, localCentralStudentPlanteles } from '../../../..
 import { readStoredStudentPhoto } from '../../../../utils/student-photo-central'
 
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   const { matricula } = await readLocalCentralBody(event)
   return { data: await readStoredStudentPhoto(localCentralMatricula(matricula), localCentralStudentPlanteles(campus)) }
 })

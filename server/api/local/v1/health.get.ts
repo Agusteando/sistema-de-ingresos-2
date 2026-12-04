@@ -2,7 +2,7 @@ import { controlEscolarCentralQuery } from '../../../utils/control-escolar-centr
 import { requireLocalCentralCampus } from '../../../utils/local-central-api'
 
 export default defineEventHandler(async (event) => {
-  requireLocalCentralCampus(event)
+  await requireLocalCentralCampus(event)
   try {
     const rows = await controlEscolarCentralQuery<Array<{ ok: number; databaseName: string }>>(
       'SELECT 1 AS ok, DATABASE() AS databaseName'

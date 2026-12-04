@@ -5,7 +5,7 @@ import { reconcileExistingCentralRestore } from '../../../../utils/student-resto
 import { plantelCandidatesForProjectedScope } from '../../../../../shared/utils/grado'
 
 export default defineEventHandler(async (event) => {
-  const campus = requireLocalCentralCampus(event)
+  const campus = await requireLocalCentralCampus(event)
   if (getDbTransport() !== 'bridge') throw createError({ statusCode: 503, message: 'Bridge de plantel no disponible.' })
   const input = await readLocalCentralBody(event)
   const matricula = localCentralMatricula(input.matricula)
