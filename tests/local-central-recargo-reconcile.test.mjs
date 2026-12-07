@@ -9,12 +9,71 @@ import ts from 'typescript'
 const source = await readFile(new URL('../server/utils/recargo-config.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source.replace(/^import .*\n/gm, '').replace(/^export /gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
-}).outputText + '\n({ reconcileCentralRecargoPolicy, setGlobalRecargoRemovalOverride, markRecargoConceptAsService })'
+}).outputText + '\n({ reconcileCentralRecargoPolicy, setGlobalRecargoRemovalOverride, markRecargoConceptAsService, loadRecargoPolicies })'
 
 const loadPolicies = (dependencies) => vm.runInNewContext(compiled, {
   randomUUID, setTimeout, clearTimeout, usesLocalCentralApi: () => true,
   createError: data => Object.assign(new Error(data.message), data),
   console: { warn() {}, info() {} }, ...dependencies
+})
+
+test('a Cloud account mirrors its recargo policies in one Bridge query', async () => {
+  const writes = []
+  const { loadRecargoPolicies } = loadPolicies({
+    usesLocalCentralApi: () => false,
+    requestLocalCentralApi: () => assert.fail('Cloud must use the central database'),
+    async controlEscolarCentralQuery(sql) {
+      if (sql.includes('FROM conceptos')) return [{ id: 7 }, { id: 8, eventual: 'yes' }]
+      return [
+        { concepto_id: 7, activo: 1, porcentaje: 13.5, dia_limite: 16, version: 9 },
+        { concepto_id: 8, activo: 1, porcentaje: 11, dia_limite: 17, version: 4 },
+      ]
+    },
+    async query(sql, params) {
+      if (sql.startsWith('INSERT')) writes.push({ sql, params: Array.from(params) })
+      return []
+    }
+  })
+
+  const policies = await loadRecargoPolicies([7, 8, 7])
+  assert.equal(policies.get(7).porcentaje, 13.5)
+  assert.equal(policies.get(7).diaLimite, 16)
+  assert.equal(policies.get(8).activo, false)
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].params.slice(0, 6), [7, 1, 0, 13.5, 16, 9])
+  assert.deepEqual(writes[0].params.slice(9, 15), [8, 0, 0, 11, 17, 4])
+  assert.equal((writes[0].sql.match(/\?/g) || []).length, writes[0].params.length)
+})
+
+test('batch mirroring still preserves pending and newer Aurora Local policies', async () => {
+  const writes = []
+  const central = [7, 8].map(conceptoId => ({
+    conceptoId, activo: true, esServicio: false, porcentaje: 10,
+    diaLimite: 12, version: 2, updatedAt: null, updatedBy: null
+  }))
+  const { loadRecargoPolicies } = loadPolicies({
+    async requestLocalCentralApi(operation) {
+      assert.equal(operation, 'recargoPolicies')
+      return central
+    },
+    async query(sql) {
+      if (sql.startsWith('INSERT')) {
+        writes.push(sql)
+        return []
+      }
+      if (sql.includes('WHERE pending_sync = 1') || sql.includes('FROM conceptos')) return []
+      return [
+        { concepto_id: 7, activo: 0, version: 3, pending_sync: 1 },
+        { concepto_id: 8, activo: 0, version: 5 },
+      ]
+    }
+  })
+
+  const policies = await loadRecargoPolicies([7, 8])
+  assert.equal(policies.get(7).pendingSync, true)
+  assert.equal(policies.get(8).version, 5)
+  assert.equal(writes.length, 1)
+  assert.match(writes[0], /activo = IF\(pending_sync = 1 OR version > VALUES\(version\), activo, VALUES\(activo\)\)/)
 })
 
 test('an offline global edit is durable and the HTTPS request never asserts actor or policy values', async () => {

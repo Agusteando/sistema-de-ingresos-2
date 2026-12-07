@@ -10,6 +10,7 @@ const DEFAULT_PERCENTAGE = 10
 const DEFAULT_CUTOFF_DAY = 12
 const CENTRAL_RETRY_MS = 15_000
 const CENTRAL_OPERATION_TIMEOUT_MS = 1_800
+const RECARGO_MIRROR_BATCH_SIZE = 100
 
 export type RecargoPolicy = {
   conceptoId: number
@@ -228,18 +229,17 @@ export const readCentralRecargoPolicies = async (conceptIds: number[]) => {
   return result
 }
 
-const mirrorPolicyToBridge = async (policy: RecargoPolicy, pendingSync = false) => {
+const mirrorPoliciesToBridge = async (policies: RecargoPolicy[], pendingSync = false) => {
   const preservePending = usesLocalCentralApi() && !pendingSync
   const fields = ['activo', 'es_servicio', 'porcentaje', 'dia_limite', 'updated_at', 'updated_by', 'version', 'pending_sync']
   const assignments = fields.map(field => preservePending
     ? `${field} = IF(pending_sync = 1 OR version > VALUES(version), ${field}, VALUES(${field}))`
     : `${field} = VALUES(${field})`)
-  await query(
-    `INSERT INTO ${RECARGO_TABLE}
-      (concepto_id, activo, es_servicio, porcentaje, dia_limite, version, updated_at, updated_by, pending_sync)
-     VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), ?, ?)
-     ON DUPLICATE KEY UPDATE ${assignments.join(', ')}`,
-    [
+  const rowPlaceholders = '(?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), ?, ?)'
+
+  for (let offset = 0; offset < policies.length; offset += RECARGO_MIRROR_BATCH_SIZE) {
+    const batch = policies.slice(offset, offset + RECARGO_MIRROR_BATCH_SIZE)
+    const params = batch.flatMap(policy => [
       policy.conceptoId,
       policy.activo ? 1 : 0,
       policy.esServicio ? 1 : 0,
@@ -249,9 +249,19 @@ const mirrorPolicyToBridge = async (policy: RecargoPolicy, pendingSync = false) 
       policy.updatedAt,
       policy.updatedBy,
       pendingSync ? 1 : 0,
-    ],
-  )
+    ])
+    await query(
+      `INSERT INTO ${RECARGO_TABLE}
+        (concepto_id, activo, es_servicio, porcentaje, dia_limite, version, updated_at, updated_by, pending_sync)
+       VALUES ${batch.map(() => rowPlaceholders).join(', ')}
+       ON DUPLICATE KEY UPDATE ${assignments.join(', ')}`,
+      params,
+    )
+  }
 }
+
+const mirrorPolicyToBridge = (policy: RecargoPolicy, pendingSync = false) =>
+  mirrorPoliciesToBridge([policy], pendingSync)
 
 const readPendingBridgePolicies = async () => {
   const rows = await query<StoredRecargoRow[]>(
@@ -440,9 +450,7 @@ export const loadRecargoPolicies = async (conceptIds: unknown[]) => {
     const centralPolicies = usesLocalCentralApi()
       ? new Map((await requestLocalCentralApi<RecargoPolicy[]>('recargoPolicies', { ids })).map(policy => [policy.conceptoId, policy]))
       : await readCentralRecargoPolicies(ids)
-    for (const policy of centralPolicies.values()) {
-      await mirrorPolicyToBridge(policy, false)
-    }
+    await mirrorPoliciesToBridge([...centralPolicies.values()])
     if (usesLocalCentralApi()) {
       for (const [id, policy] of await readBridgePolicies(ids)) {
         if (policy.pendingSync || policy.version > (centralPolicies.get(id)?.version ?? 0)) centralPolicies.set(id, policy)
