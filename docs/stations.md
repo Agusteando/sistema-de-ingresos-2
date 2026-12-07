@@ -1,0 +1,9 @@
+# Estaciones de Aurora
+
+- Dashboard: `/stations` (solo superadministración; también cada GET de imagen y lista).
+- Cada estación de la lista fija tiene una sesión independiente. Genera su enlace y ábrelo en el navegador de esa estación, o usa `scripts/stations/Open-StationSharing.ps1 -InviteUrl "<enlace>"` en Windows.
+- La invitación es de un solo uso, vence en diez minutos y solo habilita compartir esa estación; no da acceso al dashboard ni a otras capturas. El operador elige la superficie en el selector nativo de Chrome/Edge. Una autorización por sesión; no se solicita cada cinco segundos. No se captura audio.
+- Mantén abierta la página de compartir. El operador puede detenerla desde la página o desde el indicador del navegador. Al cerrar la página o perder conexión, las capturas caducan en un máximo de 25 segundos. Una sesión nueva requiere otra invitación.
+- Capturas JPEG aproximadamente cada cinco segundos, y bajo solicitud mientras la estación esté compartiendo; la vista se actualiza cada tres segundos. Los tiempos dependen del navegador y de la conexión; si el navegador suspende la pestaña, la sesión caduca. Los errores de un equipo no bloquean a los demás.
+- Las imágenes se conservan únicamente en memoria, una por estación activa, máximo 1 MiB cada una. No se crean tablas, archivos de historial, instalaciones persistentes ni tareas programadas. Reiniciar Aurora termina las sesiones. El despliegue debe usar un solo proceso de Aurora para compartir este estado en memoria; no funciona distribuido entre réplicas.
+- Prueba local: `node --test tests/stations.test.mjs`. Para validar navegador: abrir dos sesiones con permiso explícito, detener una, comprobar que la otra sigue actualizando, probar captura manual y verificar 401/403 para GET sin sesión o sin rol superadmin. No usar cuentas de prueba con datos reales en pantalla.

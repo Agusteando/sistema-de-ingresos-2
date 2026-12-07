@@ -84,6 +84,8 @@ export default defineNuxtRouteMiddleware(async (to) => {
   }
 
   if (isHuskyPassNeutralPath) return
+  // A one-time station invitation grants sharing only, never dashboard access.
+  if (to.path === '/stations/share') return
   // Public bearer-link view must not require or introspect a financial session.
   if (to.path.startsWith('/compartido/concepto/')) return
 
@@ -123,7 +125,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
     return navigateTo(defaultRoute)
   }
 
-  if (email.value && to.path === '/exportacion-control-escolar' && !verifiedSuperAdmin) {
+  if (email.value && ['/exportacion-control-escolar', '/stations'].includes(to.path) && !verifiedSuperAdmin) {
     return navigateTo(defaultRoute)
   }
 
