@@ -33,6 +33,7 @@
         </footer>
         <div v-if="invitations[station.id] && !station.online" class="invitation">
           <a :href="invitations[station.id].url" target="_blank" rel="noopener noreferrer">Abrir sesión de pantalla</a>
+          <button type="button" class="secondary small" @click="downloadInvitation(station.id)">Descargar invitación</button>
           <small>Un uso · 10 min</small>
         </div>
       </article>
@@ -122,6 +123,21 @@ async function invite(id: string) {
     message.value = 'Abre el enlace en la estación correspondiente.'
   } catch { message.value = 'No se pudo generar el enlace. Intenta nuevamente.' }
   finally { busy.value = false }
+}
+function downloadInvitation(id: string) {
+  const invitation = invitations.value[id]
+  if (!invitation || invitation.expiresAt <= Date.now()) return
+  const url = URL.createObjectURL(new Blob([JSON.stringify(invitation)], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'aurora-station-' + id + '.json'
+  try {
+    document.body.appendChild(link)
+    link.click()
+  } finally {
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
 }
 onMounted(() => { void refresh(); timer = setInterval(refresh, 3000) })
 onBeforeUnmount(() => { disposed = true; clearInterval(timer); closeImage() })
