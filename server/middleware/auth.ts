@@ -22,6 +22,8 @@ export default defineEventHandler(async (event) => {
 
   if (!url.pathname.startsWith('/api/')) return
   if (url.pathname.startsWith('/api/auth/')) return
+  // Station capture uses a short-lived, single-station consent-session token.
+  if (url.pathname === '/api/stations/share' && getMethod(event) === 'POST') return
   // Exact public report route: bearer-token access and expiry are enforced in the handler.
   if (url.pathname.startsWith('/api/public/concept-report/')) return
   if (url.pathname.startsWith('/api/debug/')) return
@@ -60,6 +62,11 @@ export default defineEventHandler(async (event) => {
   }
   event.context.user = user
   event.context.auroraStage = 'authorization'
+
+  if (url.pathname === '/api/stations' || url.pathname.startsWith('/api/stations/')) {
+    if (!user.isSuperAdmin) throw createError({ statusCode: 403, message: 'Solo superadministración puede consultar las estaciones.' })
+    return
+  }
 
   const isPlantelDashboardEndpoint = url.pathname === '/api/dashboard/plantel-collections' || url.pathname === '/api/dashboard/enrollment-summary'
   const isSystemEndpoint = url.pathname.startsWith('/api/system/')
