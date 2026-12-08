@@ -76,6 +76,67 @@ test('batch mirroring still preserves pending and newer Aurora Local policies', 
   assert.match(writes[0], /activo = IF\(pending_sync = 1 OR version > VALUES\(version\), activo, VALUES\(activo\)\)/)
 })
 
+test('a Cloud account can respond while its Bridge mirror is still waiting', { timeout: 3000 }, async () => {
+  const deferred = []
+  const reads = []
+  let mirrorSql = ''
+  let mirrorRun
+  let finishMirror
+  const waiting = new Promise(resolve => { finishMirror = resolve })
+  const { loadRecargoPolicies } = loadPolicies({
+    usesLocalCentralApi: () => false,
+    async controlEscolarCentralQuery(sql) {
+      return sql.includes('FROM conceptos') ? [{ id: 7 }] : [
+        { concepto_id: 7, activo: 1, porcentaje: 13.5, dia_limite: 16, version: 9 },
+      ]
+    },
+    async query(sql) {
+      if (sql.startsWith('INSERT')) {
+        mirrorSql = sql
+        await waiting
+      } else {
+        reads.push(sql)
+      }
+      return []
+    }
+  })
+
+  const response = loadRecargoPolicies([7], { deferMirror: work => deferred.push(work) })
+  try {
+    const policies = await Promise.race([response, new Promise(resolve => setImmediate(() => resolve(null)))])
+    assert.ok(policies, 'A blocked mirror must not hold the account response')
+    assert.equal(policies.get(7).porcentaje, 13.5)
+    assert.equal(policies.get(7).source, 'central')
+    assert.equal(reads.length, 1)
+    assert.match(reads[0], /WHERE pending_sync = 1/)
+    assert.equal(deferred.length, 1)
+    assert.equal(mirrorSql, '')
+    mirrorRun = deferred[0]()
+    assert.match(mirrorSql, /IF\(pending_sync = 1 OR version > VALUES\(version\)/)
+  } finally {
+    finishMirror()
+    await response
+    await mirrorRun
+  }
+})
+
+test('a Cloud account still reads the Bridge when central policies are unavailable', async () => {
+  const { loadRecargoPolicies } = loadPolicies({
+    usesLocalCentralApi: () => false,
+    async controlEscolarCentralQuery() { throw new Error('Central unavailable') },
+    async query(sql) {
+      if (sql.includes('WHERE pending_sync = 1')) return []
+      if (sql.includes('FROM conceptos')) return [{ id: 7 }]
+      return [{ concepto_id: 7, activo: 1, porcentaje: 12, dia_limite: 18, version: 4 }]
+    }
+  })
+
+  const policies = await loadRecargoPolicies([7], { deferMirror: () => assert.fail('No central policy to mirror') })
+  assert.equal(policies.get(7).source, 'bridge')
+  assert.equal(policies.get(7).porcentaje, 12)
+  assert.equal(policies.get(7).diaLimite, 18)
+})
+
 test('an offline global edit is durable and the HTTPS request never asserts actor or policy values', async () => {
   let row
   const order = []
