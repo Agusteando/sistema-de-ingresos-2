@@ -250,11 +250,22 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
     });
 
     const debtRowsByDocumentMes = new Map<string, any>();
+    const deferredRecargo: { mirror?: () => Promise<void> } = {};
+    const cloudAccount = overrides.accountRead && getDbTransport() === 'bridge' && typeof event.waitUntil === 'function';
     mark('recargo-policies');
     const recargoPolicyByConcept = await loadRecargoPolicies([
       ...documentos.map((doc) => doc.concepto),
       ...periodRows.map((period) => period.concepto_id),
-    ]);
+    ], cloudAccount ? {
+      deferMirror: (work) => { deferredRecargo.mirror = work; },
+      onTiming: (step, ms) => {
+        console.info('[AccountRecargoStage]', JSON.stringify({
+          requestId: String(event.context.auroraRequestId || ''),
+          plantel: String(event.context.dbBridgeAgentId || event.context.user?.active_plantel || ''),
+          step, ms,
+        }));
+      },
+    } : undefined);
 
     mark('db-clock');
     const debts = [];
@@ -675,6 +686,7 @@ export const loadStudentDebts = (event: any, overrides: { matricula?: string; ci
     });
 
     mark('complete');
+    if (deferredRecargo.mirror) event.waitUntil(deferredRecargo.mirror());
     return uniqueDebts;
   });
 

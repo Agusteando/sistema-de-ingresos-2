@@ -229,8 +229,8 @@ export const readCentralRecargoPolicies = async (conceptIds: number[]) => {
   return result
 }
 
-const mirrorPoliciesToBridge = async (policies: RecargoPolicy[], pendingSync = false) => {
-  const preservePending = usesLocalCentralApi() && !pendingSync
+const mirrorPoliciesToBridge = async (policies: RecargoPolicy[], pendingSync = false, protectExisting = false) => {
+  const preservePending = (usesLocalCentralApi() || protectExisting) && !pendingSync
   const fields = ['activo', 'es_servicio', 'porcentaje', 'dia_limite', 'updated_at', 'updated_by', 'version', 'pending_sync']
   const assignments = fields.map(field => preservePending
     ? `${field} = IF(pending_sync = 1 OR version > VALUES(version), ${field}, VALUES(${field}))`
@@ -438,20 +438,50 @@ export const flushPendingRecargoPolicies = async () => {
   }
 }
 
-export const loadRecargoPolicies = async (conceptIds: unknown[]) => {
+type RecargoReadOptions = {
+  deferMirror?: (work: () => Promise<void>) => void
+  onTiming?: (step: string, ms: number) => void
+}
+
+export const loadRecargoPolicies = async (conceptIds: unknown[], options: RecargoReadOptions = {}) => {
   const ids = normalizeIds(conceptIds)
-  const bridgePolicies = await readBridgePolicies(ids)
-  if (!ids.length || !canTryCentral()) return bridgePolicies
+  if (!ids.length) return new Map<number, RecargoPolicy>()
+
+  const localHttps = usesLocalCentralApi()
+  const deferMirror = localHttps ? undefined : options.deferMirror
+  const timed = async <T>(step: string, operation: () => Promise<T>) => {
+    const started = Date.now()
+    try {
+      return await operation()
+    } finally {
+      options.onTiming?.(step, Date.now() - started)
+    }
+  }
+
+  const readFallback = () => timed('bridge-fallback', () => readBridgePolicies(ids))
+  const bridgePolicies = deferMirror ? undefined : await readFallback()
+  if (!canTryCentral()) return bridgePolicies ?? readFallback()
 
   try {
-    await flushPendingRecargoPolicies()
-    if (!canTryCentral()) return bridgePolicies
+    await timed('pending-reconciliation', flushPendingRecargoPolicies)
+    if (!canTryCentral()) return bridgePolicies ?? readFallback()
 
-    const centralPolicies = usesLocalCentralApi()
+    const centralPolicies = await timed('central-read', async () => localHttps
       ? new Map((await requestLocalCentralApi<RecargoPolicy[]>('recargoPolicies', { ids })).map(policy => [policy.conceptoId, policy]))
-      : await readCentralRecargoPolicies(ids)
-    await mirrorPoliciesToBridge([...centralPolicies.values()])
-    if (usesLocalCentralApi()) {
+      : await readCentralRecargoPolicies(ids))
+    const mirror = () => timed('bridge-mirror', () =>
+      mirrorPoliciesToBridge([...centralPolicies.values()], false, Boolean(deferMirror)))
+    if (deferMirror) {
+      deferMirror(() => mirror().catch((error) => {
+        console.warn('[Recargos] No se pudo actualizar la copia del plantel.', {
+          code: error?.code || 'RECARGO_BRIDGE_MIRROR_FAILED'
+        })
+      }))
+    } else {
+      await mirror()
+    }
+
+    if (localHttps) {
       for (const [id, policy] of await readBridgePolicies(ids)) {
         if (policy.pendingSync || policy.version > (centralPolicies.get(id)?.version ?? 0)) centralPolicies.set(id, policy)
       }
@@ -460,7 +490,7 @@ export const loadRecargoPolicies = async (conceptIds: unknown[]) => {
     return centralPolicies
   } catch (error) {
     markCentralUnavailable(error)
-    return bridgePolicies
+    return bridgePolicies ?? readFallback()
   }
 }
 
