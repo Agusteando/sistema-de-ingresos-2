@@ -174,10 +174,12 @@ export async function resetSavedFiscalCompany(matricula: string) {
   }
   // The issuer is routing metadata for existing CFDIs, not reusable receiver
   // data. Preserve it and the row; never delete or mutate an invoice or payment.
+  // nivelEducativo is constrained in production; retain the valid student level.
+  // It is not a saved receiver by itself.
   await queryCompanyData(
     `UPDATE company_data
      SET legal_name = '', tax_id = '', email = '', zip = '',
-         tax_system = '', nombreAlumno = '', CURP = '', nivelEducativo = '', autRVOE = '',
+         tax_system = '', nombreAlumno = '', CURP = '', autRVOE = '',
          updated_at = CURRENT_TIMESTAMP
      WHERE matricula = ?`,
     [matricula],

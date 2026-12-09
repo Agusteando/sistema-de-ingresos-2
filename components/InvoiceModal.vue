@@ -760,7 +760,8 @@ onMounted(async () => {
   try {
     const res = await $fetch(`${INVOICE_BASE_API_URL}/getCompanyData`, { params: { matricula: legacyContext.value.matricula } })
     if (res?.success && res?.data) {
-      hasSavedCompany.value = ['legal_name', 'tax_id', 'email', 'zip', 'tax_system', 'nombreAlumno', 'CURP', 'nivelEducativo', 'autRVOE'].some(key => Boolean(normalizeText(res.data[key])))
+      // A reset retains the constrained student level, not the receiver profile.
+      hasSavedCompany.value = ['legal_name', 'tax_id', 'email', 'zip', 'tax_system', 'nombreAlumno', 'CURP', 'autRVOE'].some(key => Boolean(normalizeText(res.data[key])))
       if (hasSavedCompany.value) applyCompanyDefaults(res.data)
     }
   } catch (e) {
