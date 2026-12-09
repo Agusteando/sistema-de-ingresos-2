@@ -29,6 +29,9 @@ function harness({ missing = false, fail = false, https = false } = {}) {
     },
     queryCompanyData: async (sql, params) => {
       calls.push({ kind: 'central', sql, params })
+      if (/nivelEducativo\s*=\s*''/.test(sql)) {
+        throw Object.assign(new Error("Data truncated for column 'nivelEducativo' at row 1"), { code: 'WARN_DATA_TRUNCATED' })
+      }
       if (fail) throw new Error('DB unavailable')
       return { affectedRows: 1 }
     },
@@ -51,10 +54,10 @@ test('reset writes only the exact scoped central profile and retains issuer', as
   const write = h.calls[1]
   assert.equal(write.kind, 'central')
   assert.match(write.sql, /UPDATE company_data/)
-  for (const field of ['legal_name', 'tax_id', 'email', 'zip', 'tax_system', 'nombreAlumno', 'CURP', 'nivelEducativo', 'autRVOE']) {
+  for (const field of ['legal_name', 'tax_id', 'email', 'zip', 'tax_system', 'nombreAlumno', 'CURP', 'autRVOE']) {
     assert.ok(write.sql.includes(field + " = ''"))
   }
-  assert.doesNotMatch(write.sql, /factura_con|DELETE|referenciasdepago|facturas/)
+  assert.doesNotMatch(write.sql, /nivelEducativo|factura_con|DELETE|referenciasdepago|facturas/)
   assert.match(write.sql, /WHERE matricula = \?/)
   assert.deepEqual(Array.from(write.params), ['CM001'])
 })
@@ -138,4 +141,15 @@ test('failed reset preserves form and allows retry', async () => {
   assert.equal(h.resetStep.value, 2)
   assert.equal(h.resettingCompany.value, false)
   assert.ok(h.resetError.value)
+})
+
+
+test('reopening a reset profile ignores the retained educational level but still detects partial receiver data', () => {
+  const predicate = modal.match(/hasSavedCompany\.value = (\[.*?\]\.some\(key => Boolean\(normalizeText\(res\.data\[key\]\)\)\))/)?.[1]
+  assert.ok(predicate)
+  const saved = data => vm.runInNewContext(predicate, { res: { data }, normalizeText: value => String(value ?? '').trim() })
+  const cleared = { matricula: 'PT001', factura_con: 'IEDIS', nivelEducativo: 'Primaria' }
+  assert.equal(saved(cleared), false)
+  assert.equal(saved({ ...cleared, email: 'saved@example.test' }), true)
+  assert.equal(saved({ ...cleared, tax_id: 'XAXX010101000' }), true)
 })

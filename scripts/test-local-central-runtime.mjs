@@ -31,7 +31,7 @@ const startMysqlFixture = async (context) => {
   const withdrawn = new Set(['PT001', 'PT009', 'SM001'])
   let localStatus = 'Baja'
   const globalPolicy = { concepto_id: '0', activo: '1', es_servicio: '0', porcentaje: '10', dia_limite: '12', version: '2', updated_at: null, updated_by: null }
-  let company = { matricula: 'PT001', factura_con: 'IEDIS', tax_id: 'XAXX010101000', legal_name: 'Fixture' }
+  let company = { matricula: 'PT001', factura_con: 'IEDIS', tax_id: 'XAXX010101000', legal_name: 'Fixture', nivelEducativo: 'Primaria' }
   const columns = {
     matricula: ['matricula', 'plantel', 'nombres', 'foto', 'baja', 'motivo_baja', 'updated_at', 'nombre_padre_completo', 'nombre_madre_completo'],
     config_school_cycles: ['cycle_name', 'is_current'],
@@ -116,7 +116,10 @@ const startMysqlFixture = async (context) => {
       }
       if (/UPDATE company_data/i.test(sql)) {
         assert.match(sql, /WHERE matricula = 'PT001'/)
-        assert.doesNotMatch(sql, /factura_con/)
+        if (/nivelEducativo\s*=\s*''/i.test(sql)) {
+          return connection.writeError({ code: 1265, message: "Data truncated for column 'nivelEducativo' at row 1" })
+        }
+        assert.doesNotMatch(sql, /factura_con|nivelEducativo/)
         company = { ...company, tax_id: '', legal_name: '' }
         return connection.writeOk({ affectedRows: 1 })
       }
@@ -438,6 +441,7 @@ test('built Aurora enforces the campus scope, input size and endpoint boundaries
   const cleared = await (await post(origin, '/fiscal/profile', { matricula: 'PT001' })).json()
   assert.equal(cleared.data.tax_id, '')
   assert.equal(cleared.data.factura_con, 'IEDIS')
+  assert.equal(cleared.data.nivelEducativo, 'Primaria')
   assert.equal(fixture.statements.filter(sql => /UPDATE company_data/i.test(sql)).length, 1)
 
   const batch = await post(origin, '/students/overlays', { matriculas: ['PT001', 'SM001'], plantel: 'SM' })
