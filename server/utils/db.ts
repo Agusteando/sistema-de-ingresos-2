@@ -1374,9 +1374,10 @@ export const executeStatementTransaction = async <T = any>(statements: SqlStatem
   const db = getDb()
   const connection = await db.getConnection()
 
-  await connection.beginTransaction()
-
+  let transactionStarted = false
   try {
+    await connection.beginTransaction()
+    transactionStarted = true
     const results: T[] = []
 
     for (const statement of statements) {
@@ -1387,7 +1388,7 @@ export const executeStatementTransaction = async <T = any>(statements: SqlStatem
     await connection.commit()
     return results
   } catch (error) {
-    await connection.rollback()
+    if (transactionStarted) await connection.rollback()
     throw error
   } finally {
     connection.release()
@@ -1404,14 +1405,15 @@ export const executeTransaction = async (callback: (connection: PoolConnection) 
   const db = getDb()
   const connection = await db.getConnection()
 
-  await connection.beginTransaction()
-
+  let transactionStarted = false
   try {
+    await connection.beginTransaction()
+    transactionStarted = true
     const result = await callback(connection)
     await connection.commit()
     return result
   } catch (error) {
-    await connection.rollback()
+    if (transactionStarted) await connection.rollback()
     throw error
   } finally {
     connection.release()
