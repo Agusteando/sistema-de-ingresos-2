@@ -1,4 +1,5 @@
 import { runWithBridgeAgentId, query } from '../../utils/db'
+import { financialDocumentMonthPredicate } from '../../utils/financial-enrollment-evidence-sql'
 import { calculatePromotedGrado, displayGrado, normalizeGradoForPlantel, normalizePlantel, plantelCandidatesForProjectedScope, projectPlantelForNivel, resolveNivelEscolar } from '../../../shared/utils/grado'
 import { automaticSchoolCycleKey, normalizeCicloKey } from '../../../shared/utils/ciclo'
 import { parseCurp } from '../../../shared/utils/curp'
@@ -355,7 +356,7 @@ export default defineEventHandler(async (event) => runWithBridgeAgentId(event.co
           JOIN (
             SELECT 1 AS mes UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6
             UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9 UNION ALL SELECT 10 UNION ALL SELECT 11 UNION ALL SELECT 12
-          ) M ON M.mes <= GREATEST(1, CAST(IFNULL(NULLIF(D.meses, ''), '1') AS UNSIGNED))
+          ) M ON ${financialDocumentMonthPredicate}
           LEFT JOIN documento_concepto_periodos P
             ON P.documento = D.documento
             AND P.estatus = 'Activo'
