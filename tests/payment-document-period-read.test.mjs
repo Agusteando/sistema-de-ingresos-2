@@ -78,7 +78,7 @@ const parity = async query => {
       const run = () => invoke(async (sql, params) => {
         calls++
         assert.equal(sql, lookupSql)
-        assert.deepEqual(params, [month, month, documento, matricula, ciclo])
+        assert.deepEqual(params, [documento, month, month, documento, matricula, ciclo])
         return await query(sql, params)
       }, documento, matricula, ciclo, String(month))
       if (!doc) await assert.rejects(run(), {statusCode:409,message:'El pago contiene un documento que no existe para este alumno.'})
