@@ -237,7 +237,7 @@ export default defineEventHandler(async (event) => {
       LEFT JOIN documento_concepto_periodos p ON p.id = (
         SELECT candidate.id
         FROM documento_concepto_periodos candidate
-        WHERE candidate.documento = d.documento
+        WHERE candidate.documento = ?
           AND candidate.estatus = 'Activo'
           AND candidate.start_mes <= ?
           AND (candidate.end_mes IS NULL OR candidate.end_mes >= ?)
@@ -246,7 +246,7 @@ export default defineEventHandler(async (event) => {
       )
       WHERE d.documento = ? AND d.matricula = ? AND d.ciclo = ? AND d.estatus = 'Activo'
       LIMIT 1
-    `, [mesNumber, mesNumber, documento, matricula, cicloKey])
+    `, [documento, mesNumber, mesNumber, documento, matricula, cicloKey])
 
     if (!paymentSource) {
       throw createError({ statusCode: 409, message: 'El pago contiene un documento que no existe para este alumno.' })
