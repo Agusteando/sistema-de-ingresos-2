@@ -1339,6 +1339,19 @@ export const query = async <T>(sql: string, params?: SqlParams, isRetry = false)
   }
 }
 
+// A failed rollback leaves the session's transaction state uncertain. Do not reuse it.
+const rollbackDirectTransaction = async (connection: PoolConnection): Promise<boolean> => {
+  try {
+    await connection.rollback()
+    return true
+  } catch (rollbackError) {
+    console.warn('[AuroraDiag] Direct transaction rollback failed; discarding connection', {
+      code: (rollbackError as { code?: string } | null)?.code ?? 'UNKNOWN'
+    })
+    return false
+  }
+}
+
 export const executeStatementTransaction = async <T = any>(statements: SqlStatement[], isRetry = false): Promise<T[]> => {
   if (getTransport() !== 'bridge') await ensureSchema()
 
@@ -1375,6 +1388,7 @@ export const executeStatementTransaction = async <T = any>(statements: SqlStatem
   const connection = await db.getConnection()
 
   let transactionStarted = false
+  let discardConnection = false
   try {
     await connection.beginTransaction()
     transactionStarted = true
@@ -1388,10 +1402,11 @@ export const executeStatementTransaction = async <T = any>(statements: SqlStatem
     await connection.commit()
     return results
   } catch (error) {
-    if (transactionStarted) await connection.rollback()
+    if (transactionStarted) discardConnection = !(await rollbackDirectTransaction(connection))
     throw error
   } finally {
-    connection.release()
+    if (discardConnection) connection.destroy()
+    else connection.release()
   }
 }
 
@@ -1406,6 +1421,7 @@ export const executeTransaction = async (callback: (connection: PoolConnection) 
   const connection = await db.getConnection()
 
   let transactionStarted = false
+  let discardConnection = false
   try {
     await connection.beginTransaction()
     transactionStarted = true
@@ -1413,9 +1429,10 @@ export const executeTransaction = async (callback: (connection: PoolConnection) 
     await connection.commit()
     return result
   } catch (error) {
-    if (transactionStarted) await connection.rollback()
+    if (transactionStarted) discardConnection = !(await rollbackDirectTransaction(connection))
     throw error
   } finally {
-    connection.release()
+    if (discardConnection) connection.destroy()
+    else connection.release()
   }
 }
