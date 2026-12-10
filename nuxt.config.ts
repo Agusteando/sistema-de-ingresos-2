@@ -4,6 +4,7 @@ import { buildDxRouteManifest } from './scripts/dx-route-manifest.mjs'
 const clientAppManifestFallback = fileURLToPath(new URL('./node_modules/mocked-exports/lib/empty.mjs', import.meta.url))
 
 export default defineNuxtConfig({
+  telemetry: false,
   hooks: {
     'nitro:config'(config) {
       if (config.dev) {
