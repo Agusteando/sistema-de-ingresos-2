@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { PoolConnection } from "mysql2/promise";
 import { controlEscolarCentralQuery, getControlEscolarCentralDb } from "./control-escolar-central";
 import { normalizePlantel } from "./auth-session";
 import { parseEnrollmentConceptIds } from "./enrollment-evidence";
@@ -284,15 +285,43 @@ const acquireRefreshLock = async (sourceId: string, refreshToken: string) => {
   return Number(result?.affectedRows || 0) > 0;
 };
 
-const cleanupStageRows = async (sourceId: string, refreshToken?: string) => {
-  const tokenClause = refreshToken ? " OR refresh_token = ?" : "";
-  const params = refreshToken ? [sourceId, refreshToken] : [sourceId];
+// A superseded worker may clean up only its own staging rows.
+const cleanupStageRows = async (sourceId: string, refreshToken: string) => {
   await controlEscolarCentralQuery(
     `DELETE FROM control_base_scope_cache_stage
-     WHERE source_id = ?${tokenClause}
-        OR staged_at < DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ${STAGE_MAX_AGE_HOURS} HOUR)`,
-    params,
+     WHERE source_id = ? AND refresh_token = ?`,
+    [sourceId, refreshToken],
   ).catch(() => null);
+};
+
+// Serialize the ownership check with takeover and all published mutations.
+const withRefreshOwner = async (
+  sourceId: string,
+  refreshToken: string,
+  action: (connection: PoolConnection) => Promise<void>,
+) => {
+  const connection = await getControlEscolarCentralDb().getConnection();
+  try {
+    await connection.beginTransaction();
+    const [owners] = await connection.query<any[]>(
+      `SELECT source_id FROM control_base_sources
+       WHERE source_id = ? AND refresh_token = ? AND refresh_status = 'running'
+       FOR UPDATE`,
+      [sourceId, refreshToken],
+    );
+    if (!owners.length) {
+      await connection.rollback();
+      return false;
+    }
+    await action(connection);
+    await connection.commit();
+    return true;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 };
 
 const insertStageRows = async (
@@ -354,6 +383,7 @@ const validationMismatch = (live: ReturnType<typeof countScopeRows>, cached: Ret
 };
 
 const writeValidation = async (
+  connection: PoolConnection,
   sourceId: string,
   descriptor: ReturnType<typeof buildControlEscolarScopeDescriptor>,
   status: "pass" | "fail",
@@ -361,7 +391,7 @@ const writeValidation = async (
   cached: ReturnType<typeof countScopeRows>,
   error = "",
 ) => {
-  await controlEscolarCentralQuery(
+  await connection.query(
     `INSERT INTO control_base_scope_validation
        (source_id, scope_key, ciclo_key, previous_ciclo, concept_hash, concept_ids,
         validation_status, cache_refreshed_at, cache_expires_at, cache_row_count,
@@ -417,46 +447,43 @@ const writeValidation = async (
 
 const promoteStageToActive = async (
   sourceId: string,
-  scopeKey: string,
+  descriptor: ReturnType<typeof buildControlEscolarScopeDescriptor>,
   refreshToken: string,
-  rowCount: number,
-) => {
-  const db = getControlEscolarCentralDb();
-  const connection = await db.getConnection();
-  try {
-    await connection.beginTransaction();
-    await connection.query(
-      `DELETE FROM control_base_scope_cache WHERE source_id = ? AND scope_key = ?`,
-      [sourceId, scopeKey],
-    );
-    await connection.query(
-      `INSERT INTO control_base_scope_cache
-         (source_id, scope_key, matricula, plantel, base_payload, row_hash, refreshed_at)
-       SELECT source_id, scope_key, matricula, plantel, base_payload, row_hash, CURRENT_TIMESTAMP
-       FROM control_base_scope_cache_stage
-       WHERE source_id = ? AND scope_key = ? AND refresh_token = ?`,
-      [sourceId, scopeKey, refreshToken],
-    );
-    await connection.query(
-      `DELETE FROM control_base_scope_cache_stage WHERE source_id = ? AND scope_key = ?`,
-      [sourceId, scopeKey],
-    );
-    await connection.query(
-      `UPDATE control_base_sources
-       SET refresh_status = 'idle', refresh_token = NULL, refresh_finished_at = CURRENT_TIMESTAMP,
-           last_error = NULL, updated_at = CURRENT_TIMESTAMP
-       WHERE source_id = ?`,
-      [sourceId],
-    );
-    await connection.commit();
-    return rowCount;
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
+  live: ReturnType<typeof countScopeRows>,
+  cached: ReturnType<typeof countScopeRows>,
+) => withRefreshOwner(sourceId, refreshToken, async (connection) => {
+  const scopeKey = descriptor.scopeKey;
+  await connection.query(
+    `DELETE FROM control_base_scope_cache WHERE source_id = ? AND scope_key = ?`,
+    [sourceId, scopeKey],
+  );
+  const [result] = await connection.query<import("mysql2/promise").ResultSetHeader>(
+    `INSERT INTO control_base_scope_cache
+       (source_id, scope_key, matricula, plantel, base_payload, row_hash, refreshed_at)
+     SELECT source_id, scope_key, matricula, plantel, base_payload, row_hash, CURRENT_TIMESTAMP
+     FROM control_base_scope_cache_stage
+     WHERE source_id = ? AND scope_key = ? AND refresh_token = ?`,
+    [sourceId, scopeKey, refreshToken],
+  );
+  if (Number(result.affectedRows) !== cached.total) {
+    throw new Error("Cache promotion row count changed after validation.");
   }
-};
+  // The source row is locked, so stale-stage collection cannot touch a successor.
+  await connection.query(
+    `DELETE FROM control_base_scope_cache_stage
+     WHERE source_id = ? AND (refresh_token = ?
+        OR staged_at < DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ${STAGE_MAX_AGE_HOURS} HOUR))`,
+    [sourceId, refreshToken],
+  );
+  await writeValidation(connection, sourceId, descriptor, "pass", live, cached);
+  await connection.query(
+    `UPDATE control_base_sources
+     SET refresh_status = 'idle', refresh_token = NULL, refresh_finished_at = CURRENT_TIMESTAMP,
+         last_error = NULL, updated_at = CURRENT_TIMESTAMP
+     WHERE source_id = ? AND refresh_token = ?`,
+    [sourceId, refreshToken],
+  );
+});
 
 export const maybeRefreshVerifiedControlEscolarScopeCache = async (
   agentId: string,
@@ -477,8 +504,12 @@ export const maybeRefreshVerifiedControlEscolarScopeCache = async (
   const lockAcquired = await acquireRefreshLock(sourceId, refreshToken);
   if (!lockAcquired) return { success: true, skipped: true, reason: "refresh_already_running", sourceId, plantel };
 
-  try {
+  const ownershipLost = async () => {
     await cleanupStageRows(sourceId, refreshToken);
+    return { success: true, skipped: true, reason: "refresh_ownership_lost", sourceId, plantel };
+  };
+
+  try {
     const staged = await insertStageRows(sourceId, refreshToken, descriptor.scopeKey, liveRows);
     const stageRows = await readStagePayloadRows(sourceId, descriptor.scopeKey, refreshToken);
     const liveCounts = countScopeRows(liveRows);
@@ -486,12 +517,15 @@ export const maybeRefreshVerifiedControlEscolarScopeCache = async (
     const mismatches = validationMismatch(liveCounts, cachedCounts);
     if (staged !== liveRows.length || mismatches.length) {
       const message = `Cache validation failed: staged=${staged}, live=${liveRows.length}, mismatches=${mismatches.join(",")}`;
-      await writeValidation(sourceId, descriptor, "fail", liveCounts, cachedCounts, message);
+      const stillOwner = await withRefreshOwner(sourceId, refreshToken, (connection) =>
+        writeValidation(connection, sourceId, descriptor, "fail", liveCounts, cachedCounts, message),
+      );
+      if (!stillOwner) return await ownershipLost();
       throw new Error(message);
     }
 
-    await promoteStageToActive(sourceId, descriptor.scopeKey, refreshToken, staged);
-    await writeValidation(sourceId, descriptor, "pass", liveCounts, cachedCounts, "");
+    const promoted = await promoteStageToActive(sourceId, descriptor, refreshToken, liveCounts, cachedCounts);
+    if (!promoted) return await ownershipLost();
     return {
       success: true,
       sourceId,
