@@ -222,42 +222,18 @@ export default defineEventHandler(async (event) => {
     }
     seenPaymentTargets.add(paymentDuplicateKey)
 
-    const mesNumber = toMesNumber(mes)
-    // Resolve the document and exactly one applicable period in the same Bridge read.
-    // Do not filter cancellations here: the existing concept validator must see them.
-    const [paymentSource] = await query<any[]>(`
-      SELECT d.documento, d.matricula, d.costo, d.montoFinal, d.meses, d.plazo, d.beca,
-             d.ciclo, d.concepto, d.conceptoNombre, d.eventual, d.estatus,
-             p.id AS period_id, p.documento AS period_documento,
-             p.start_mes AS period_start_mes, p.end_mes AS period_end_mes,
-             p.concepto_id AS period_concepto_id, p.conceptoNombre AS period_concepto_nombre,
-             p.costo AS period_costo, p.montoFinal AS period_monto_final,
-             p.accion AS period_accion, p.estatus AS period_estatus
-      FROM documentos d
-      LEFT JOIN documento_concepto_periodos p ON p.id = (
-        SELECT candidate.id
-        FROM documento_concepto_periodos candidate
-        WHERE candidate.documento = ?
-          AND candidate.estatus = 'Activo'
-          AND candidate.start_mes <= ?
-          AND (candidate.end_mes IS NULL OR candidate.end_mes >= ?)
-        ORDER BY candidate.start_mes DESC, candidate.id DESC
-        LIMIT 1
-      )
-      WHERE d.documento = ? AND d.matricula = ? AND d.ciclo = ? AND d.estatus = 'Activo'
+    const [doc] = await query<any[]>(`
+      SELECT documento, matricula, costo, montoFinal, meses, plazo, beca, ciclo, concepto, conceptoNombre, eventual, estatus
+      FROM documentos
+      WHERE documento = ? AND matricula = ? AND ciclo = ? AND estatus = 'Activo'
       LIMIT 1
-    `, [documento, mesNumber, mesNumber, documento, matricula, cicloKey])
+    `, [documento, matricula, cicloKey])
 
-    if (!paymentSource) {
+    if (!doc) {
       throw createError({ statusCode: 409, message: 'El pago contiene un documento que no existe para este alumno.' })
     }
 
-    const {
-      period_id, period_documento, period_start_mes, period_end_mes, period_concepto_id,
-      period_concepto_nombre, period_costo, period_monto_final, period_accion, period_estatus,
-      ...doc
-    } = paymentSource
-
+    const mesNumber = toMesNumber(mes)
     if (!truthyFlag(doc.eventual)) {
       const applicableMonths = parseDocumentMonths(doc.plazo, doc.meses)
       if (!applicableMonths.includes(mesNumber)) {
@@ -268,11 +244,16 @@ export default defineEventHandler(async (event) => {
       }
     }
 
-    const period = period_id == null ? undefined : {
-      id: period_id, documento: period_documento, start_mes: period_start_mes,
-      end_mes: period_end_mes, concepto_id: period_concepto_id, conceptoNombre: period_concepto_nombre,
-      costo: period_costo, montoFinal: period_monto_final, accion: period_accion, estatus: period_estatus
-    }
+    const [period] = await query<any[]>(`
+      SELECT id, documento, start_mes, end_mes, concepto_id, conceptoNombre, costo, montoFinal, accion, estatus
+      FROM documento_concepto_periodos
+      WHERE documento = ?
+        AND estatus = 'Activo'
+        AND start_mes <= ?
+        AND (end_mes IS NULL OR end_mes >= ?)
+      ORDER BY start_mes DESC, id DESC
+      LIMIT 1
+    `, [documento, mesNumber, mesNumber])
 
     const storedPaymentConcept = resolvePaymentConceptSnapshot(doc, period)
     const conceptCacheKey = `${normalizeCicloKey(doc.ciclo || cicloKey)}:${storedPaymentConcept.concepto}`
