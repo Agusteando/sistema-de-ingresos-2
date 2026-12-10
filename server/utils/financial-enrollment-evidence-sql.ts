@@ -1,3 +1,17 @@
+// Only canonical, count-matched multi-month lists are unambiguous. Keep the
+// legacy count expansion for numeric, JSON, malformed, eventual and mismatched
+// schedules; changing their interpretation is outside this fix.
+// The trailing comma makes the ordered optional groups reject duplicates.
+export const financialDocumentMonthPredicate = `CASE
+  WHEN COALESCE(LOWER(TRIM(CAST(D.eventual AS CHAR))), '') IN ('', '0', 'false', 'no', 'off')
+    AND LOCATE(',', D.plazo) > 0
+    AND CONCAT(D.plazo, ',') REGEXP '^(1,){0,1}(2,){0,1}(3,){0,1}(4,){0,1}(5,){0,1}(6,){0,1}(7,){0,1}(8,){0,1}(9,){0,1}(10,){0,1}(11,){0,1}(12,){0,1}$'
+    AND CAST(D.meses AS CHAR) REGEXP '^(1[0-2]|[1-9])$'
+    AND CHAR_LENGTH(D.plazo) - CHAR_LENGTH(REPLACE(D.plazo, ',', '')) + 1 = CAST(D.meses AS UNSIGNED)
+  THEN FIND_IN_SET(M.mes, D.plazo) > 0
+  ELSE M.mes <= GREATEST(1, CAST(IFNULL(NULLIF(D.meses, ''), '1') AS UNSIGNED))
+END`
+
 // Shared read-side evidence from /api/students. Keep the four cycle parameters
 // in target, target, previous, previous order. Control Escolar requests only IDs;
 // the financial route retains its original amounts and descriptions.
@@ -28,7 +42,7 @@ ${includeFinancialDetails ? "          CASE\n            WHEN P.accion = 'cambio
         JOIN (
           SELECT 1 AS mes UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6
           UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9 UNION ALL SELECT 10 UNION ALL SELECT 11 UNION ALL SELECT 12
-        ) M ON M.mes <= GREATEST(1, CAST(IFNULL(NULLIF(D.meses, ''), '1') AS UNSIGNED))
+        ) M ON ${financialDocumentMonthPredicate}
         LEFT JOIN documento_concepto_periodos P
           ON P.documento = D.documento
           AND P.estatus = 'Activo'
