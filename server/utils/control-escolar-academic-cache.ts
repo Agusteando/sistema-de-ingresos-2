@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { controlEscolarCentralQuery, withControlEscolarCentralConnection } from './control-escolar-central'
+import { controlEscolarCentralQuery, withControlEscolarCentralRefreshLock } from './control-escolar-central'
 
 const ACADEMIC_CACHE_TABLE = 'control_external_academic_cache'
 const CACHE_TTL_HOURS = 12
@@ -140,16 +140,10 @@ export const withAcademicCacheRefreshLock = async <T>(
     .digest('hex')
     .slice(0, 40)}`
 
-  return await withControlEscolarCentralConnection(async (connection) => {
-    const [rows] = await connection.query<any[]>('SELECT GET_LOCK(?, ?) AS acquired', [lockKey, LOCK_WAIT_SECONDS])
-    const acquired = Number(rows?.[0]?.acquired || 0) === 1
+  return await withControlEscolarCentralRefreshLock(lockKey, LOCK_WAIT_SECONDS, async (acquired) => {
     if (!acquired) return { acquired: false }
 
-    try {
-      return { acquired: true, value: await callback() }
-    } finally {
-      await connection.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {})
-    }
+    return { acquired: true, value: await callback() }
   })
 }
 

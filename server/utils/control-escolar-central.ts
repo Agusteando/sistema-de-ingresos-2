@@ -1,6 +1,7 @@
 import mysql from 'mysql2/promise'
 import { isLocalSystemRuntime } from './local-system-manager'
 import { assertCloudCentralMysql } from './central-mysql-boundary.mjs'
+import { withRefreshLock } from './central-refresh-lock.mjs'
 
 type RuntimeCentralDbConfig = {
   controlEscolarMysqlHost?: string
@@ -41,6 +42,8 @@ const TRANSIENT_MYSQL_CODES = new Set([
 ])
 
 let controlEscolarPool: mysql.Pool | null = null
+let centralPoolOptions: mysql.PoolOptions | null = null
+let refreshLockPool: mysql.Pool | null = null
 let configuredConnectionLimit = 10
 const centralColumnCache = new Map<string, { columns: Set<string>; loadedAt: number }>()
 const CENTRAL_SCHEMA_CACHE_MS = 1000 * 60 * 5
@@ -115,7 +118,7 @@ export const getControlEscolarCentralDb = () => {
     )
     configuredConnectionLimit = connectionLimit
 
-    controlEscolarPool = mysql.createPool({
+    centralPoolOptions = {
       host,
       port,
       user,
@@ -130,7 +133,8 @@ export const getControlEscolarCentralDb = () => {
       connectTimeout: 10_000,
       enableKeepAlive: true,
       keepAliveInitialDelay: 0
-    })
+    }
+    controlEscolarPool = mysql.createPool(centralPoolOptions)
 
     console.info('[control-escolar-central] MySQL pool ready', {
       host,
@@ -208,6 +212,26 @@ export const withControlEscolarCentralConnection = async <T>(
   } finally {
     connection.release()
   }
+}
+
+// Refresh locks are isolated from ordinary queries and transactions.
+export const withControlEscolarCentralRefreshLock = async <T>(
+  lockName: string,
+  waitSeconds: number,
+  callback: (acquired: boolean) => Promise<T>
+): Promise<T> => {
+  getControlEscolarCentralDb()
+  if (!refreshLockPool) {
+    const limit = Math.min(configuredConnectionLimit, 4)
+    refreshLockPool = mysql.createPool({
+      ...centralPoolOptions!,
+      connectionLimit: limit,
+      maxIdle: limit,
+      idleTimeout: 60_000,
+      queueLimit: 32
+    })
+  }
+  return await withRefreshLock(refreshLockPool, lockName, waitSeconds, callback)
 }
 
 export const getCentralTableColumns = async (tableName: string) => {

@@ -1,5 +1,5 @@
 import { automaticSchoolCycleKey, normalizeCicloKey } from '../../shared/utils/ciclo'
-import { controlEscolarCentralQuery, withControlEscolarCentralConnection } from './control-escolar-central'
+import { controlEscolarCentralQuery, withControlEscolarCentralRefreshLock } from './control-escolar-central'
 import {
   EXTERNAL_CONTROL_ESCOLAR_VIEW_VERSION,
   ensureControlEscolarExternalViewSchema,
@@ -51,52 +51,47 @@ export const runExternalControlEscolarSnapshotRefreshPass = async (input: {
   const ciclo = normalizeCicloKey(input.ciclo || automaticSchoolCycleKey())
   if (!ciclo) return { skipped: true, reason: 'ciclo_unavailable' }
 
-  return await withControlEscolarCentralConnection(async (connection) => {
-    const [lockRows]: any = await connection.query('SELECT GET_LOCK(?, 0) AS acquired', [REFRESH_LOCK_NAME])
-    if (Number(lockRows?.[0]?.acquired || 0) !== 1) {
+  return await withControlEscolarCentralRefreshLock(REFRESH_LOCK_NAME, 0, async (acquired) => {
+    if (!acquired) {
       return { skipped: true, reason: 'refresh_in_progress', ciclo }
     }
 
-    try {
-      const threshold = Date.now() - refreshMinutes() * 60 * 1000
-      const requested: string[] = Array.isArray(input.planteles) && input.planteles.length
-        ? input.planteles
-            .map((plantel) => normalizeExternalControlEscolarPlantel(plantel))
-            .filter((plantel): plantel is string => Boolean(plantel))
-        : getExternalStudentPlanteles()
-      const planteles = Array.from(new Set<string>(requested))
-      const latest = await latestSnapshotTimes(ciclo, planteles)
-      const due = planteles.filter((plantel) => input.force || (latest.get(plantel) || 0) < threshold)
-      const results: any[] = []
-      const failures: any[] = []
+    const threshold = Date.now() - refreshMinutes() * 60 * 1000
+    const requested: string[] = Array.isArray(input.planteles) && input.planteles.length
+      ? input.planteles
+          .map((plantel) => normalizeExternalControlEscolarPlantel(plantel))
+          .filter((plantel): plantel is string => Boolean(plantel))
+      : getExternalStudentPlanteles()
+    const planteles = Array.from(new Set<string>(requested))
+    const latest = await latestSnapshotTimes(ciclo, planteles)
+    const due = planteles.filter((plantel) => input.force || (latest.get(plantel) || 0) < threshold)
+    const results: any[] = []
+    const failures: any[] = []
 
-      for (let index = 0; index < due.length; index += 1) {
-        const plantel = due[index]
-        try {
-          const result = await warmExternalControlEscolarStudentScope({ plantel, ciclo })
-          results.push({ plantel, ...result })
-        } catch (error: any) {
-          failures.push({
-            plantel,
-            code: clean(error?.data?.code || error?.statusMessage || error?.code || 'SNAPSHOT_REFRESH_FAILED', 120),
-            message: clean(error?.message || error?.statusMessage || 'No se pudo refrescar el snapshot.', 500)
-          })
-        }
-        if (index < due.length - 1) await wait(refreshPauseMs())
+    for (let index = 0; index < due.length; index += 1) {
+      const plantel = due[index]
+      try {
+        const result = await warmExternalControlEscolarStudentScope({ plantel, ciclo })
+        results.push({ plantel, ...result })
+      } catch (error: any) {
+        failures.push({
+          plantel,
+          code: clean(error?.data?.code || error?.statusMessage || error?.code || 'SNAPSHOT_REFRESH_FAILED', 120),
+          message: clean(error?.message || error?.statusMessage || 'No se pudo refrescar el snapshot.', 500)
+        })
       }
+      if (index < due.length - 1) await wait(refreshPauseMs())
+    }
 
-      return {
-        success: failures.length === 0,
-        ciclo,
-        refreshMinutes: refreshMinutes(),
-        dueScopes: due.length,
-        refreshedScopes: results.length,
-        failedScopes: failures.length,
-        results,
-        failures
-      }
-    } finally {
-      await connection.query('SELECT RELEASE_LOCK(?) AS released', [REFRESH_LOCK_NAME]).catch(() => null)
+    return {
+      success: failures.length === 0,
+      ciclo,
+      refreshMinutes: refreshMinutes(),
+      dueScopes: due.length,
+      refreshedScopes: results.length,
+      failedScopes: failures.length,
+      results,
+      failures
     }
   })
 }
