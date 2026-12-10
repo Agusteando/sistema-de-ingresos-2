@@ -404,7 +404,34 @@ export default defineEventHandler(async (event) => {
     paymentRowReferences.push(rowReference)
     const montoDecimal = Number(requestedAmount.toFixed(2))
     const letra = numeroALetras(montoDecimal)
-    // Lock and recheck the exact coverage at commit time, after any concurrent start adjustment.
+    // Serialize with document adjustments and depuraciones before reading the
+    // current payment ledger. Both direct and Bridge transactions use one session.
+    statements.push({
+      sql: 'SELECT documento FROM documentos WHERE documento = ? FOR UPDATE',
+      params: [documento]
+    })
+    // Aggregate without GROUP BY always assigns exactly one value, including
+    // an empty ledger. Overwrite the session variable for every payment target.
+    statements.push({
+      sql: `
+        SELECT COALESCE(SUM(r.monto), 0) = CAST(? AS DECIMAL(65, 2))
+          AND COALESCE(MAX(CASE WHEN r.recargo = 1 THEN 1 ELSE 0 END), 0) = ?
+          AND COALESCE(MAX(CASE WHEN r.monto > 0 THEN 1 ELSE 0 END), 0) = ?
+        INTO @aurora_payment_balance_ok
+        FROM referenciasdepago r
+        WHERE r.matricula = ? AND r.documento = ? AND r.ciclo = ?
+          AND r.estatus = 'Vigente' AND (r.mes = ? OR r.mes = ?)
+        FOR UPDATE
+      `,
+      params: [
+        resuelto.toFixed(2),
+        pagosDelMes.some(row => String(row.recargo) === '1') ? 1 : 0,
+        hasPayment ? 1 : 0,
+        matricula, documento, cicloKey, mes, String(mesNumber)
+      ]
+    })
+    // A stale ledger uses the existing NOT NULL document guard to roll back
+    // the entire batch. Exact-attempt replay still bypasses the INSERT.
     statements.push({
       sql: `
         INSERT INTO referenciasdepago (
@@ -446,7 +473,7 @@ export default defineEventHandler(async (event) => {
           fecha_modificada_at,
           fecha_modificada_por,
           referencia
-        ) SELECT ?, (SELECT documento FROM documentos WHERE documento = ? AND plazo <=> ? AND meses <=> ? AND montoFinal <=> ? AND estatus = 'Activo' FOR UPDATE), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?), FROM_UNIXTIME(?), ?, ?
+        ) SELECT ?, (SELECT documento FROM documentos WHERE documento = ? AND plazo <=> ? AND meses <=> ? AND montoFinal <=> ? AND estatus = 'Activo' AND @aurora_payment_balance_ok = 1 FOR UPDATE), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?), FROM_UNIXTIME(?), ?, ?
         FROM (SELECT 1 AS commit_guard) AS payment_guard
         LEFT JOIN referenciasdepago AS exact_attempt
           ON exact_attempt.ciclo = ? AND exact_attempt.matricula = ? AND exact_attempt.referencia = ?
@@ -555,7 +582,7 @@ export default defineEventHandler(async (event) => {
     if (definitelyRolledBack) {
       await Promise.all(stockReservations.map(reservation => releaseStockReservation(reservation, 'Transacción rechazada')))
       if (code === 'ER_BAD_NULL_ERROR' && /documento/i.test(String((error as any)?.message || ''))) {
-        throw createError({ statusCode: 409, message: 'La tira cambió. Actualiza el estado de cuenta.' })
+        throw createError({ statusCode: 409, message: 'La tira o su saldo cambió. Actualiza el estado de cuenta y vuelve a confirmar.' })
       }
       throw error
     }
