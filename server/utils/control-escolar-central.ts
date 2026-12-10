@@ -228,7 +228,7 @@ export const withControlEscolarCentralRefreshLock = async <T>(
       connectionLimit: limit,
       maxIdle: limit,
       idleTimeout: 60_000,
-      queueLimit: 32
+      queueLimit: 0
     })
   }
   return await withRefreshLock(refreshLockPool, lockName, waitSeconds, callback)
