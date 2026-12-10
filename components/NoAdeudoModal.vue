@@ -174,6 +174,7 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { localAvatarDataUrl } from '~/utils/localAvatar.mjs'
 import { normalizeCicloKey } from '~/shared/utils/ciclo'
 import { formatMoney, normalizeStudentMatricula } from '~/shared/utils/studentPresentation'
 
@@ -293,8 +294,7 @@ const fetchNoAdeudoDiagnostics = async (stage, error) => {
 
 const fallbackUserPhoto = (user) => {
   const label = user?.displayName || user?.username || user?.email || 'Control Escolar'
-  const params = new URLSearchParams({ name: label, background: 'dfe8df', color: '2f7d38', bold: 'true' })
-  return `https://ui-avatars.com/api/?${params.toString()}`
+  return localAvatarDataUrl(label, { background: '#dfe8df', color: '#2f7d38' })
 }
 
 const loadControlUsers = async () => {
