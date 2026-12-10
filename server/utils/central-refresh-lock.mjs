@@ -1,25 +1,7 @@
 // Refresh callbacks may query the ordinary pool while holding an advisory lock.
-export const acquireRefreshLockConnection = (pool, timeoutMs = 10_000) => new Promise((resolve, reject) => {
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    reject(Object.assign(new Error('Central refresh lock connection acquisition timed out'), {
-      code: 'CENTRAL_REFRESH_LOCK_POOL_TIMEOUT'
-    }))
-  }, timeoutMs)
-
-  Promise.resolve().then(() => pool.getConnection()).then(connection => {
-    clearTimeout(timer)
-    if (timedOut) connection.release()
-    else resolve(connection)
-  }, error => {
-    clearTimeout(timer)
-    if (!timedOut) reject(error)
-  })
-})
-
-export const withRefreshLock = async (pool, lockName, waitSeconds, callback, timeoutMs) => {
-  const connection = await acquireRefreshLockConnection(pool, timeoutMs)
+export const withRefreshLock = async (pool, lockName, waitSeconds, callback) => {
+  // Match the ordinary pool: wait for capacity without a caller-side deadline.
+  const connection = await pool.getConnection()
   let reusable = false
   try {
     const [rows] = await connection.query('SELECT GET_LOCK(?, ?) AS acquired', [lockName, waitSeconds])
