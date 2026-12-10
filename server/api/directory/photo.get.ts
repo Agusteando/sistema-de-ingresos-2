@@ -1,25 +1,19 @@
 import { getWorkspaceDirectoryPhoto, isCasitaWorkspaceEmail } from '../../utils/google-workspace-directory'
+import { makeLocalAvatar } from '../../../utils/localAvatar.mjs'
 
-const avatarFallback = (email: unknown, name: unknown) => {
-  const label = String(name || email || 'User').trim() || 'User'
-  const params = new URLSearchParams({
-    name: label,
-    background: 'eef2ff',
-    color: '4f46e5',
-    bold: 'true',
-    rounded: 'true',
-    size: '128'
-  })
-  return `https://ui-avatars.com/api/?${params.toString()}`
+const avatarFallback = (event: Parameters<typeof setResponseHeader>[0], label: string) => {
+  setResponseHeader(event, 'Content-Type', 'image/svg+xml; charset=utf-8')
+  setResponseHeader(event, 'Cache-Control', 'private, max-age=60')
+  return makeLocalAvatar(label)
 }
 
 export default defineEventHandler(async (event) => {
   const { email, name } = getQuery(event)
-  const fallbackUrl = avatarFallback(email, name)
   const normalizedEmail = String(email || '').trim().toLowerCase()
+  const fallbackLabel = String(name || normalizedEmail || 'User')
 
   if (!normalizedEmail || !isCasitaWorkspaceEmail(normalizedEmail)) {
-    return sendRedirect(event, fallbackUrl)
+    return avatarFallback(event, fallbackLabel)
   }
 
   try {
@@ -33,5 +27,5 @@ export default defineEventHandler(async (event) => {
     console.warn(`[Directory Photo] Falling back for ${normalizedEmail}:`, error?.message || error)
   }
 
-  return sendRedirect(event, fallbackUrl)
+  return avatarFallback(event, fallbackLabel)
 })
