@@ -10,7 +10,7 @@ import {
   shouldIncludeFinancialTallerAssignment,
 } from '../../shared/utils/talleresServicios'
 import { runWithBridgeAgentId } from './db'
-import { controlEscolarCentralQuery, getCentralTableColumns, withControlEscolarCentralConnection } from './control-escolar-central'
+import { controlEscolarCentralQuery, getCentralTableColumns, withControlEscolarCentralRefreshLock } from './control-escolar-central'
 import { ensureControlEscolarExternalViewSchema } from './control-escolar-external-view'
 import { readAllExternalSnapshotStudents } from './control-escolar-external-snapshot'
 import { fetchControlEscolarStudents } from './control-escolar'
@@ -538,97 +538,93 @@ export const refreshTalleresSnapshotPlantel = async (input: { plantel: unknown, 
   const ciclo = await resolveCurrentCiclo(input.ciclo)
   const lockName = `${REFRESH_LOCK_PREFIX}${plantel}:${ciclo}`.slice(0, 64)
 
-  return await withControlEscolarCentralConnection(async (connection) => {
-    const [lockRows]: any = await connection.query('SELECT GET_LOCK(?, 0) AS acquired', [lockName])
-    if (Number(lockRows?.[0]?.acquired || 0) !== 1) return { success: true, skipped: true, reason: 'refresh_in_progress', plantel, ciclo }
-    try {
-      const previous = await readSnapshotRows(plantel, ciclo)
-      if (!input.force && previous.rows.length) {
-        const generatedAt = previous.rows[0]?.generated_at ? new Date(previous.rows[0].generated_at).getTime() : 0
-        const staleAfter = previous.rows[0]?.stale_after ? new Date(previous.rows[0].stale_after).getTime() : 0
-        if (generatedAt && generatedAt >= Date.now() - refreshMinutes() * 60 * 1000 && staleAfter > Date.now()) {
-          return { success: true, skipped: true, reason: 'fresh', plantel, ciclo, rows: previous.students.length, generatedAt: toIso(previous.rows[0]?.generated_at) }
-        }
+  return await withControlEscolarCentralRefreshLock(lockName, 0, async (acquired) => {
+    if (!acquired) return { success: true, skipped: true, reason: 'refresh_in_progress', plantel, ciclo }
+
+    const previous = await readSnapshotRows(plantel, ciclo)
+    if (!input.force && previous.rows.length) {
+      const generatedAt = previous.rows[0]?.generated_at ? new Date(previous.rows[0].generated_at).getTime() : 0
+      const staleAfter = previous.rows[0]?.stale_after ? new Date(previous.rows[0].stale_after).getTime() : 0
+      if (generatedAt && generatedAt >= Date.now() - refreshMinutes() * 60 * 1000 && staleAfter > Date.now()) {
+        return { success: true, skipped: true, reason: 'fresh', plantel, ciclo, rows: previous.students.length, generatedAt: toIso(previous.rows[0]?.generated_at) }
       }
+    }
 
-      const catalog = await readCatalog()
-      const loads: SourceLoad[] = []
-      const failedSources: Array<{ sourcePlantel: string, message: string }> = []
-      const preservedSources: string[] = []
-      const sourceCandidates = sourceCandidatesFor(plantel)
+    const catalog = await readCatalog()
+    const loads: SourceLoad[] = []
+    const failedSources: Array<{ sourcePlantel: string, message: string }> = []
+    const preservedSources: string[] = []
+    const sourceCandidates = sourceCandidatesFor(plantel)
 
-      for (const sourcePlantel of sourceCandidates) {
-        try {
-          const load = await readSource(sourcePlantel, ciclo)
-          loads.push(load)
-        } catch (error: any) {
-          failedSources.push({ sourcePlantel, message: clean(error?.message || error?.statusMessage || 'No disponible', 500) })
-          const hadPrevious = previous.students.some((student) => (student?.snapshotSourcePlanteles || []).includes(sourcePlantel))
-          if (hadPrevious) preservedSources.push(sourcePlantel)
-        }
+    for (const sourcePlantel of sourceCandidates) {
+      try {
+        const load = await readSource(sourcePlantel, ciclo)
+        loads.push(load)
+      } catch (error: any) {
+        failedSources.push({ sourcePlantel, message: clean(error?.message || error?.statusMessage || 'No disponible', 500) })
+        const hadPrevious = previous.students.some((student) => (student?.snapshotSourcePlanteles || []).includes(sourcePlantel))
+        if (hadPrevious) preservedSources.push(sourcePlantel)
       }
+    }
 
-      const loadedStudentRows = loads.reduce((total, load) => total + load.students.length, 0)
-      if (!loadedStudentRows) {
-        try {
-          const centralSnapshot = await readCentralControlEscolarSnapshot(plantel, ciclo)
-          if (centralSnapshot.students.length) loads.push(centralSnapshot)
-        } catch (error: any) {
-          failedSources.push({
-            sourcePlantel: 'central-control-escolar-snapshot',
-            message: clean(error?.message || error?.statusMessage || 'Snapshot central no disponible', 500),
-          })
-        }
-      }
-
-      const availableStudentRows = loads.reduce((total, load) => total + load.students.length, 0)
-
-      // Never repackage known-old source rows with a new generated_at. If a
-      // source that previously contributed students is unavailable now, the
-      // refresh cannot prove currentness and must fail instead of preserving it.
-      const failedPreviousSources = failedSources
-        .map((row) => row.sourcePlantel)
-        .filter((sourcePlantel) => previous.students.some((student) =>
-          (student?.snapshotSourcePlanteles || []).includes(sourcePlantel)))
-      if (failedPreviousSources.length) {
-        throw createError({
-          statusCode: 503,
-          statusMessage: 'TALLERES_SNAPSHOT_SOURCE_NOT_CURRENT',
-          message: `No se pudo verificar información vigente de ${plantel}.`,
-          data: { plantel, ciclo, failedSources, failedPreviousSources },
+    const loadedStudentRows = loads.reduce((total, load) => total + load.students.length, 0)
+    if (!loadedStudentRows) {
+      try {
+        const centralSnapshot = await readCentralControlEscolarSnapshot(plantel, ciclo)
+        if (centralSnapshot.students.length) loads.push(centralSnapshot)
+      } catch (error: any) {
+        failedSources.push({
+          sourcePlantel: 'central-control-escolar-snapshot',
+          message: clean(error?.message || error?.statusMessage || 'Snapshot central no disponible', 500),
         })
       }
-
-      if (!availableStudentRows && failedSources.length && !loads.length) {
-        throw createError({ statusCode: 502, statusMessage: 'TALLERES_SNAPSHOT_SOURCE_UNAVAILABLE', message: `No se pudo crear el snapshot de ${plantel}.`, data: { plantel, ciclo, failedSources } })
-      }
-
-      const fresh = await buildFreshStudents(plantel, ciclo, loads, catalog.catalog)
-      const merged = new Map<string, any>()
-      for (const student of fresh.students) merged.set(matriculaKey(student?.matricula), student)
-
-      const sourceMeta = {
-        canonicalPlantel: plantel,
-        sourceCandidates,
-        successfulSources: loads.map((load) => load.sourcePlantel),
-        preservedSources: [],
-        failedSources,
-        sources: loads.map((load) => ({
-          plantel: load.sourcePlantel,
-          rows: load.students.length,
-          conceptosMapeados: load.mappingCount,
-          evidenciasFinancieras: load.evidenceCount,
-          source: load.source,
-        })),
-        labelsReady: fresh.labelsReady,
-        contractsReady: fresh.contractsReady,
-        assignmentHistoryReady: fresh.assignmentHistoryReady,
-      }
-
-      return await writeSnapshot(plantel, ciclo, Array.from(merged.values()), sourceMeta)
-    } finally {
-      await connection.query('SELECT RELEASE_LOCK(?) AS released', [lockName]).catch(() => null)
     }
+
+    const availableStudentRows = loads.reduce((total, load) => total + load.students.length, 0)
+
+    // Never repackage known-old source rows with a new generated_at. If a
+    // source that previously contributed students is unavailable now, the
+    // refresh cannot prove currentness and must fail instead of preserving it.
+    const failedPreviousSources = failedSources
+      .map((row) => row.sourcePlantel)
+      .filter((sourcePlantel) => previous.students.some((student) =>
+        (student?.snapshotSourcePlanteles || []).includes(sourcePlantel)))
+    if (failedPreviousSources.length) {
+      throw createError({
+        statusCode: 503,
+        statusMessage: 'TALLERES_SNAPSHOT_SOURCE_NOT_CURRENT',
+        message: `No se pudo verificar información vigente de ${plantel}.`,
+        data: { plantel, ciclo, failedSources, failedPreviousSources },
+      })
+    }
+
+    if (!availableStudentRows && failedSources.length && !loads.length) {
+      throw createError({ statusCode: 502, statusMessage: 'TALLERES_SNAPSHOT_SOURCE_UNAVAILABLE', message: `No se pudo crear el snapshot de ${plantel}.`, data: { plantel, ciclo, failedSources } })
+    }
+
+    const fresh = await buildFreshStudents(plantel, ciclo, loads, catalog.catalog)
+    const merged = new Map<string, any>()
+    for (const student of fresh.students) merged.set(matriculaKey(student?.matricula), student)
+
+    const sourceMeta = {
+      canonicalPlantel: plantel,
+      sourceCandidates,
+      successfulSources: loads.map((load) => load.sourcePlantel),
+      preservedSources: [],
+      failedSources,
+      sources: loads.map((load) => ({
+        plantel: load.sourcePlantel,
+        rows: load.students.length,
+        conceptosMapeados: load.mappingCount,
+        evidenciasFinancieras: load.evidenceCount,
+        source: load.source,
+      })),
+      labelsReady: fresh.labelsReady,
+      contractsReady: fresh.contractsReady,
+      assignmentHistoryReady: fresh.assignmentHistoryReady,
+    }
+
+    return await writeSnapshot(plantel, ciclo, Array.from(merged.values()), sourceMeta)
   })
 }
 
