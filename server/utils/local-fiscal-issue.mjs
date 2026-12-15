@@ -19,10 +19,20 @@ export function fiscalIssuePayload(body) {
 // The authenticated Local server (not its browser) owns the physical
 // campus database. Validate membership there before transmitting fiscal data.
 // Never infer student ownership from a matricula prefix or a fiscal issuer.
-export async function issueFromLocal(body, campus, containsStudent, request) {
+const validatedMatricula = value => {
+  const matricula = text(value).toUpperCase()
+  if (!matricula || matricula.length > 64) throw error(400, 'Matrícula inválida.')
+  return matricula
+}
+
+async function requireLocalMember(matricula, campus, containsStudent) {
   if (!validCampus(campus)) throw error(403, 'Plantel local no autorizado.')
-  const { matricula, invoice } = fiscalIssuePayload(body)
   if (!await containsStudent(matricula)) throw error(404, 'Alumno no encontrado en el plantel autorizado.')
+}
+
+export async function issueFromLocal(body, campus, containsStudent, request) {
+  const { matricula, invoice } = fiscalIssuePayload(body)
+  await requireLocalMember(matricula, campus, containsStudent)
   const result = await request('fiscalIssue', { campus, invoice })
   if (result?.ok === true && hasInvoice(result.response)) return result.response
   if (result?.ok === false && Number.isInteger(result.statusCode) && result.statusCode >= 400 && result.statusCode <= 599) {
@@ -57,4 +67,25 @@ export async function issueAtCentral(body, campus, issue, onFailure = () => {}) 
       providerPath: text(data.providerPath).slice(0, 240) || undefined,
     } }
   }
+}
+
+// Read-only prefill and recovery use the same trusted machine boundary. Recovery
+// must work without local Facturapi keys even when stamping's response is lost.
+const contextKinds = new Set(['profile', 'recovery'])
+export async function fiscalContextFromLocal(kind, value, campus, containsStudent, request) {
+  if (!contextKinds.has(kind)) throw error(400, 'Consulta fiscal inválida.')
+  const matricula = validatedMatricula(value)
+  await requireLocalMember(matricula, campus, containsStudent)
+  return request('fiscalIssueContext', { campus, matricula, kind })
+}
+
+export async function fiscalContextAtCentral(body, campus, getProfile, listForTaxId) {
+  if (!validCampus(campus) || !record(body) || body.campus !== campus) throw error(403, 'Plantel no autorizado.')
+  if (!contextKinds.has(body.kind)) throw error(400, 'Consulta fiscal inválida.')
+  const matricula = validatedMatricula(body.matricula)
+  const profile = await getProfile(matricula)
+  if (body.kind === 'profile') return profile
+  const taxId = text(profile?.data?.tax_id).toUpperCase()
+  if (!taxId) return { success: true, total: 0, pages: 1, page: 1, limit: 100, sort_by: 'created_at', sort_dir: 'desc', invoices: [] }
+  return listForTaxId(taxId)
 }
