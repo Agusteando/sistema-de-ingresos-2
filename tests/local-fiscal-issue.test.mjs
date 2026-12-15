@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createLocalCentralClient } from '../server/utils/local-central-contract.mjs'
-import { issueFromLocal, issueAtCentral, fiscalIssuePayload } from '../server/utils/local-fiscal-issue.mjs'
+import { issueFromLocal, issueAtCentral, fiscalContextFromLocal, fiscalContextAtCentral } from '../server/utils/local-fiscal-issue.mjs'
 
 const body = () => ({ companyData: { legal_name: 'TEST' }, invoiceData: { customer: { matricula: 'CM001' }, facturaCon: 'IEDIS' }, localTracking: { folios: [1] } })
 const options = { origin: 'https://aurora.casitaiedis.edu.mx', campus: 'CM', token: 'a'.repeat(43) }
@@ -90,4 +90,42 @@ test('invalid or lost gateway response is uncertain; credentials fail before dis
 test('missing invoice identity from a successful provider response is uncertain', async () => {
   const result = await issueAtCentral({ campus: 'CM', invoice: body() }, 'CM', async () => ({ success: true }))
   await assert.rejects(issueFromLocal(body(), 'CM', async () => true, async () => result), e => e.data.mutationUncertain === true)
+})
+
+test('prefill and recovery are scoped and use central profile rather than client-supplied RFC', async () => {
+  let lookups = 0
+  let providerCalls = 0
+  const profile = { success: true, data: { tax_id: 'XAXX010101000', factura_con: 'IECS' } }
+  const gateway = (operation, payload) => {
+    assert.equal(operation, 'fiscalIssueContext')
+    return fiscalContextAtCentral(payload, 'CM', async matricula => {
+      assert.equal(matricula, 'CM001')
+      lookups++
+      return profile
+    }, async taxId => {
+      assert.equal(taxId, profile.data.tax_id)
+      providerCalls++
+      return { success: true, invoices: [{ invoice_id: 'id' }] }
+    })
+  }
+  assert.deepEqual(await fiscalContextFromLocal('profile', 'CM001', 'CM', async () => true, gateway), profile)
+  const result = await fiscalContextFromLocal('recovery', 'CM001', 'CM', async () => true, gateway)
+  assert.equal(result.invoices[0].invoice_id, 'id')
+  await assert.rejects(fiscalContextFromLocal('recovery', 'PT001', 'CM', async () => false, gateway), e => e.statusCode === 404)
+  await assert.rejects(fiscalContextAtCentral({ campus: 'PT', matricula: 'PT001', kind: 'profile' }, 'CM', () => { throw new Error('unexpected') }), e => e.statusCode === 403)
+  assert.equal(lookups, 2)
+  assert.equal(providerCalls, 1)
+})
+
+test('recovery transport ignores short offline timeout but never poisons ordinary requests', async () => {
+  const client = createLocalCentralClient({ ...options, timeoutMs: 1, fetchRequest: async (url, init) => {
+    if (url.pathname.endsWith('/issue-context')) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      assert.equal(init.signal.aborted, false)
+      return Response.json({}, { status: 503 })
+    }
+    return Response.json({ data: true })
+  } })
+  await assert.rejects(client('fiscalIssueContext', {}), e => e.statusCode === 503 && !e.data?.mutationUncertain)
+  assert.equal(await client('health'), true)
 })
