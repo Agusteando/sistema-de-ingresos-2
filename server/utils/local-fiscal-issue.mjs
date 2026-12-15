@@ -76,7 +76,12 @@ export async function fiscalContextFromLocal(kind, value, campus, containsStuden
   if (!contextKinds.has(kind)) throw error(400, 'Consulta fiscal inválida.')
   const matricula = validatedMatricula(value)
   await requireLocalMember(matricula, campus, containsStudent)
-  return request('fiscalIssueContext', { campus, matricula, kind })
+  const result = await request('fiscalIssueContext', { campus, matricula, kind })
+  if (result?.success !== true || (kind === 'recovery' && !Array.isArray(result.invoices)) ||
+      (kind === 'profile' && !Object.hasOwn(result, 'data'))) {
+    throw error(502, 'No se pudo verificar la información fiscal.')
+  }
+  return result
 }
 
 export async function fiscalContextAtCentral(body, campus, getProfile, listForTaxId) {
