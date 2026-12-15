@@ -129,3 +129,9 @@ test('recovery transport ignores short offline timeout but never poisons ordinar
   await assert.rejects(client('fiscalIssueContext', {}), e => e.statusCode === 503 && !e.data?.mutationUncertain)
   assert.equal(await client('health'), true)
 })
+
+test('malformed recovery response is not treated as an empty successful search', async () => {
+  for (const response of [null, {}, { success: false, invoices: [] }, { success: true }]) {
+    await assert.rejects(fiscalContextFromLocal('recovery', 'CM001', 'CM', async () => true, async () => response), e => e.statusCode === 502)
+  }
+})
