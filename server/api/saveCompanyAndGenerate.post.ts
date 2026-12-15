@@ -1,7 +1,7 @@
 import { proxyCfdiCompatEvent } from '../utils/cfdi-compat'
-import { getDbTransport, runRawSqlStatement, runWithBridgeAgentId } from '../utils/db'
+import { runWithBridgeAgentId } from '../utils/db'
 import { requestLocalCentralApi, usesLocalCentralApi } from '../utils/local-central-api'
-import { assertLocalSystemPlantelEligibility } from '../utils/local-system-eligibility'
+import { localFiscalMembership } from '../utils/local-fiscal-membership'
 import { issueFromLocal } from '../utils/local-fiscal-issue.mjs'
 import { recordGeneratedInvoice } from '../utils/student-invoices'
 
@@ -109,14 +109,8 @@ export default defineEventHandler(async (event) => {
       const { localTracking, ...providerBody } = body || {}
       let response: any
       if (usesLocalCentralApi()) {
-        if (!event.context.user?.hasFinancialAccess) throw createError({ statusCode: 403 })
-        const { localPlantel } = assertLocalSystemPlantelEligibility(event)
-        if (getDbTransport() !== 'direct') throw createError({ statusCode: 503, message: 'Base local no disponible.' })
-        response = await issueFromLocal(providerBody, localPlantel, async matricula => {
-          const rows = await runRawSqlStatement<Array<{ matricula: string }>>(
-            'SELECT matricula FROM base WHERE UPPER(TRIM(matricula)) = ? LIMIT 1', [matricula])
-          return rows.length > 0
-        }, requestLocalCentralApi)
+        const { campus, containsStudent } = localFiscalMembership(event)
+        response = await issueFromLocal(providerBody, campus, containsStudent, requestLocalCentralApi)
       } else {
         response = await proxyCfdiCompatEvent(event, 'saveCompanyAndGenerate', { body: providerBody })
       }
