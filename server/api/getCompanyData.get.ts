@@ -1,7 +1,14 @@
 import { proxyCfdiCompatEvent } from '../utils/cfdi-compat'
+import { requestLocalCentralApi, usesLocalCentralApi } from '../utils/local-central-api'
+import { localFiscalMembership } from '../utils/local-fiscal-membership'
+import { fiscalContextFromLocal } from '../utils/local-fiscal-issue.mjs'
 
 export default defineEventHandler(async (event) => {
   try {
+    if (usesLocalCentralApi()) {
+      const { campus, containsStudent } = localFiscalMembership(event)
+      return await fiscalContextFromLocal('profile', getQuery(event).matricula, campus, containsStudent, requestLocalCentralApi)
+    }
     return await proxyCfdiCompatEvent(event, 'getCompanyData')
   } catch (error: any) {
     const status = Number(
