@@ -4,6 +4,7 @@ import { resolve, dirname } from 'node:path'
 import vm from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
+import { issueAtCentral } from '../server/utils/local-fiscal-issue.mjs'
 
 // Exercise the actual adapters with isolated DB/provider doubles; never use
 // credentials, the production database, or a live stamping endpoint.
@@ -79,6 +80,14 @@ async function harness(overrides = {}) {
     calls, env,
     request: (path, body, query = {}, method = body ? 'POST' : 'GET') =>
       module.namespace.proxyCfdiCompatEvent({ node: { req: { method } }, body, query }, path),
+    nativeIssue: async body => {
+      const native = await load(resolve(root, 'cfdi-proxy.ts'))
+      return native.namespace.proxyCfdiEvent({ node: { req: { method: 'POST' } } }, 'saveCompanyAndGenerate', { body })
+    },
+    nativeRecovery: async taxId => {
+      const native = await load(resolve(root, 'cfdi-proxy.ts'))
+      return native.namespace.listCfdiInvoices({ tax_id: taxId }, undefined, { skipCampusEnrichment: true })
+    },
     studentSync: async matricula => {
       const studentModule = await load(resolve(root, 'student-invoices.ts'))
       await studentModule.evaluate()
@@ -299,4 +308,26 @@ test('ambiguous HTTPS fiscal write stops before invoicing and is not replayed', 
   await assert.rejects(h.request('saveCompanyAndGenerate', payload()), /ambiguous fiscal write/)
   assert.deepEqual(h.calls.filter(c => c.kind === 'https').map(c => c.operation), ['fiscalProfile', 'fiscalSave'])
   assert.equal(h.calls.filter(c => c.kind === 'provider' || c.kind === 'central' || c.kind === 'legacy').length, 0)
+})
+
+test('fiscal gateway exercises native invoice adapter with saved emitter and no campus DB or legacy call', async () => {
+  const h = await harness({ central: async sql => sql.includes('SELECT') ? [{ factura_con: 'IECS' }] : [] })
+  const body = payload()
+  body.invoiceData.facturaCon = 'IEDIS'
+  const result = await issueAtCentral({ campus: 'CM', invoice: body }, 'CM', h.nativeIssue)
+  assert.equal(result.ok, true)
+  assert.equal(result.response.facturaCon, 'IECS')
+  assert.equal(h.calls.filter(c => c.kind === 'central').length, 2)
+  const stamps = h.calls.filter(c => c.kind === 'provider' && c.url.endsWith('/invoices'))
+  assert.equal(stamps.length, 1)
+  assert.equal(stamps[0].options.headers.Authorization, 'Bearer test-IECS')
+  assert.equal(h.calls.filter(c => c.kind === 'local' || c.kind === 'legacy').length, 0)
+})
+
+test('native recovery does not enrich using campus DB on Central', async () => {
+  const h = await harness({ central: async () => [{ matricula: 'CM001', factura_con: 'IECS' }],
+    fetch: async () => Response.json({ data: [{ id: 'invoice-1', external_id: 'CM001', customer: { tax_id: 'XAXX010101000' }, series: 'CM' }] }) })
+  const result = await h.nativeRecovery('XAXX010101000')
+  assert.equal(result.invoices[0].invoice_id, 'invoice-1')
+  assert.equal(h.calls.filter(c => c.kind === 'local' || c.kind === 'legacy').length, 0)
 })

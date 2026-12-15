@@ -1,5 +1,8 @@
 import { listCfdiInvoices } from '../../utils/cfdi-proxy'
 import { getCfdiCompanyData } from '../../utils/fiscal-company-data'
+import { requestLocalCentralApi, usesLocalCentralApi } from '../../utils/local-central-api'
+import { localFiscalMembership } from '../../utils/local-fiscal-membership'
+import { fiscalContextFromLocal } from '../../utils/local-fiscal-issue.mjs'
 
 const emptyInvoiceResult = (queryParams: Record<string, any> = {}) => ({
   success: true,
@@ -49,6 +52,10 @@ export default defineEventHandler(async (event) => {
   const matricula = String(queryParams.matricula || '').trim()
 
   try {
+    if (usesLocalCentralApi() && queryParams.issue_recovery === '1') {
+      const { campus, containsStudent } = localFiscalMembership(event)
+      return await fiscalContextFromLocal('recovery', matricula, campus, containsStudent, requestLocalCentralApi)
+    }
     if (!matricula) return await listCfdiInvoices(queryParams)
 
     // Student Details is a fiscal-recipient lookup. The matrícula resolves the

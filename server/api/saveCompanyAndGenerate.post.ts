@@ -1,5 +1,8 @@
 import { proxyCfdiCompatEvent } from '../utils/cfdi-compat'
 import { runWithBridgeAgentId } from '../utils/db'
+import { requestLocalCentralApi, usesLocalCentralApi } from '../utils/local-central-api'
+import { localFiscalMembership } from '../utils/local-fiscal-membership'
+import { issueFromLocal } from '../utils/local-fiscal-issue.mjs'
 import { recordGeneratedInvoice } from '../utils/student-invoices'
 
 const cleanText = (value: unknown, max = 500) => String(value ?? '').trim().slice(0, max)
@@ -104,7 +107,13 @@ export default defineEventHandler(async (event) => {
     return await runWithBridgeAgentId(event.context.dbBridgeAgentId, async () => {
       const body = await readBody(event)
       const { localTracking, ...providerBody } = body || {}
-      const response = await proxyCfdiCompatEvent(event, 'saveCompanyAndGenerate', { body: providerBody }) as any
+      let response: any
+      if (usesLocalCentralApi()) {
+        const { campus, containsStudent } = localFiscalMembership(event)
+        response = await issueFromLocal(providerBody, campus, containsStudent, requestLocalCentralApi)
+      } else {
+        response = await proxyCfdiCompatEvent(event, 'saveCompanyAndGenerate', { body: providerBody })
+      }
 
       if (response?.success) {
         try {

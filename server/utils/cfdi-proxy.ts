@@ -500,7 +500,7 @@ const dateInRange = (value: unknown, from: unknown, to: unknown) => {
   return timestamp >= fromTime && timestamp <= toTime
 }
 
-export const listCfdiInvoices = async (queryParams: Record<string, any>, historicalAccountHint?: unknown) => {
+export const listCfdiInvoices = async (queryParams: Record<string, any>, historicalAccountHint?: unknown, options: { skipCampusEnrichment?: boolean } = {}) => {
   const testMode = bool(queryParams.test_mode)
   const requestedMatricula = text(queryParams.matricula)
   let requestedTaxId = normalizeTaxId(queryParams.tax_id)
@@ -603,7 +603,7 @@ export const listCfdiInvoices = async (queryParams: Record<string, any>, histori
 
   const providerIds = Array.from(unique.keys())
   const localByProvider = new Map<string, any>()
-  if (providerIds.length) {
+  if (providerIds.length && !options.skipCampusEnrichment) {
     try {
       const localRows = await query<any[]>(
         `SELECT provider_invoice_id, matricula, rfc, correo
@@ -621,7 +621,7 @@ export const listCfdiInvoices = async (queryParams: Record<string, any>, histori
     .map((invoice: any) => upper(invoice?.external_id))
     .filter(Boolean)))
   const paymentOwnerByExternalId = new Map<string, string>()
-  if (externalIds.length) {
+  if (externalIds.length && !options.skipCampusEnrichment) {
     try {
       const paymentRows = await query<any[]>(
         `SELECT folio_plantel, matricula

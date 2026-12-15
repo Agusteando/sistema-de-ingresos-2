@@ -908,6 +908,7 @@ const findIssuedInvoice = async () => {
   const res = await $fetch(`${INVOICE_BASE_API_URL}/invoices`, {
     params: {
       matricula: legacyContext.value.matricula,
+      issue_recovery: '1',
       page: 1,
       limit: 100,
       sort_by: 'created_at',

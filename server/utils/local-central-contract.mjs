@@ -20,6 +20,8 @@ export const localCentralPaths = Object.freeze({
   recargoReconcile: '/api/local/v1/recargos/reconcile',
   fiscalProfile: '/api/local/v1/fiscal/profile',
   fiscalSave: '/api/local/v1/fiscal/save',
+  fiscalIssue: '/api/local/v1/fiscal/issue',
+  fiscalIssueContext: '/api/local/v1/fiscal/issue-context',
   fiscalReset: '/api/local/v1/fiscal/reset',
   fiscalIssuerCandidates: '/api/local/v1/fiscal/issuer-candidates',
   restoreReconciliation: '/api/local/v1/students/restore-reconciliation'
@@ -86,9 +88,14 @@ export const createLocalCentralClient = ({
     if (!Object.hasOwn(localCentralPaths, operation) || !base || !validCampus(identity) || !tokenRegex.test(token || '')) {
       throw centralError(centralApiErrorCode.configuration, 503, 'La conexión HTTPS de Aurora Local no está configurada.')
     }
-    if (now() < retryAfter) throw unavailable()
+    // Fiscal stamping is a single, non-replayed mutation. It has its own
+    // deadline and must not be blocked by the short offline-read circuit.
+    const fiscalIssue = operation === 'fiscalIssue'
+    const issueUncertain = () => Object.assign(unavailable(), { data: { mutationUncertain: true } })
+    const fiscalContext = operation === 'fiscalIssueContext'
+    if (!fiscalIssue && !fiscalContext && now() < retryAfter) throw unavailable()
 
-    const signal = AbortSignal.timeout(timeoutMs)
+    const signal = AbortSignal.timeout(fiscalIssue ? 300_000 : fiscalContext ? 90_000 : timeoutMs)
     let response
     try {
       response = await fetchRequest(new URL(localCentralPaths[operation], base), {
@@ -104,12 +111,19 @@ export const createLocalCentralClient = ({
         signal
       })
     } catch {
+      if (fiscalIssue) throw issueUncertain()
+      if (fiscalContext) throw unavailable()
       retryAfter = now() + 15_000
       throw unavailable()
     }
 
+    if (fiscalIssue && response.status >= 500) {
+      await response.body?.cancel().catch(() => {})
+      throw issueUncertain()
+    }
     if ([502, 503, 504].includes(response.status)) {
       await response.body?.cancel().catch(() => {})
+      if (fiscalContext) throw unavailable()
       retryAfter = now() + 15_000
       throw unavailable()
     }
@@ -122,12 +136,15 @@ export const createLocalCentralClient = ({
     try {
       result = await response.json()
     } catch {
+      if (fiscalIssue) throw issueUncertain()
       if (signal.aborted) {
+        if (fiscalContext) throw unavailable()
         retryAfter = now() + 15_000
         throw unavailable()
       }
     }
     if (!result || typeof result !== 'object' || !Object.hasOwn(result, 'data')) {
+      if (fiscalIssue) throw issueUncertain()
       throw centralError(centralApiErrorCode.invalidResponse, 502, 'Aurora Central devolvió una respuesta inválida.')
     }
     return result.data
