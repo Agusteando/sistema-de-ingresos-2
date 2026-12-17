@@ -12,3 +12,7 @@ For `/dx/api-lab`, read `docs/integrations.md`. Its application and API inventor
 is derived from source and observations; do not restore hand-maintained app
 lists, invented usage timestamps or treat shared-route activity as proof that a
 particular consumer processed a dataset.
+
+## Security
+
+Aurora restricts depuration to superadmins (`3d33b3f5`). Preserve server-side role checks and verify Nuxt fixes in the built runtime (`e2ee19dc`).
