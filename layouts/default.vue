@@ -69,6 +69,9 @@
         <NuxtLink v-if="showFinancialNav" to="/facturas" class="nav-item group" title="Facturas CFDI" aria-label="Facturas CFDI">
           <LucideFileText :size="22" stroke-width="2" /> <span class="nav-label">Facturas CFDI</span>
         </NuxtLink>
+        <NuxtLink v-if="showFinancialNav && activePlantel !== 'GLOBAL'" to="/mis-cfdi" class="nav-item group" title="Mis CFDI" aria-label="Mis CFDI">
+          <LucideChartColumn :size="22" stroke-width="2" /> <span class="nav-label">Mis CFDI</span>
+        </NuxtLink>
         <a v-if="showFinancialNav" href="http://localhost/Sistema%20de%20ingresos/login.php" class="nav-item group" target="_blank" rel="noopener" title="Sistema de Contingencia" aria-label="Sistema de Contingencia">
           <LucideExternalLink :size="22" stroke-width="2" /> <span class="nav-label">Sistema de Contingencia</span>
         </a>
@@ -230,7 +233,7 @@
 
     <main class="income-main">
       <ServerConnectivityNotice />
-      <header class="app-header">
+      <header class="app-header" :class="{ 'cfdi-header': route.path === '/mis-cfdi' }">
         <div class="header-title">
           <h1>{{ currentRouteName }}</h1>
           <span
@@ -457,6 +460,7 @@ import {
   LucideUsers,
   LucideSearch,
   LucidePieChart,
+  LucideChartColumn,
   LucideSettings,
   LucideFileText,
   LucideShield,
@@ -656,7 +660,7 @@ const openControlTopbarDiagnostics = () => {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent('control-escolar:open-sync-diagnostics'))
 }
-const showCicloPicker = computed(() => route.path !== '/dashboard' && route.path !== '/buscador')
+const showCicloPicker = computed(() => !['/dashboard', '/buscador', '/mis-cfdi'].includes(route.path))
 const activePlantelLabel = computed(() => activePlantel.value === 'GLOBAL' ? 'CONSOLIDADO' : `PLANTEL ${activePlantel.value || 'PT'}`)
 const activePlantelStatus = computed(() => activePlantel.value === 'GLOBAL'
   ? { status: 'unknown', online: true, label: 'Global', message: 'Vista consolidada', action: '' }
@@ -1391,6 +1395,7 @@ const currentRouteName = computed(() => {
   if (route.path === '/cartas-no-adeudo') return 'Historial de cartas de no adeudo'
   if (route.path === '/conceptos') return 'Conceptos'
   if (route.path === '/facturas') return 'Facturas CFDI'
+  if (route.path === '/mis-cfdi') return 'Mis CFDI'
   if (route.path === '/usuarios') return 'Usuarios'
   if (route.path === '/estado-equipos') return 'Estado de equipos'
   if (route.path === '/sql-console') return 'SQL Console'
@@ -3630,5 +3635,18 @@ const logout = async () => {
   .income-shell.sidebar-collapsed .sidebar-design-canvas .sidebar-brand { min-height: 86px; padding: 18px 0; }
   .income-shell.sidebar-collapsed .sidebar-design-canvas .sidebar-nav { min-height: 0; overflow-y: auto; padding-inline: 10px; gap: 5px; }
   .income-shell.sidebar-collapsed .sidebar-design-canvas .nav-item { min-height: 40px; height: 40px; width: 44px; min-width: 44px; border-radius: 9px; }
+}
+/* Mis CFDI uses a calendar year. Keep both system options and the title reachable. */
+@media (max-width: 520px) {
+  .cfdi-header .header-title { flex-shrink: 0; }
+  .cfdi-header .aurora-runtime-option { width: 38px; padding: 0; }
+  .cfdi-header .aurora-runtime-label,
+  .cfdi-header .local-update-action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 </style>

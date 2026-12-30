@@ -11,6 +11,7 @@ type XlsxColumn = {
   label: string;
   width?: number;
   type?: "text" | "number";
+  format?: "amount" | "datetime";
 };
 
 type XlsxSheet = {
@@ -200,7 +201,7 @@ const createCols = (columns: XlsxColumn[]) => columns.map((column, index) => {
   return `<col min="${colIndex}" max="${colIndex}" width="${width}" customWidth="1"/>`;
 }).join("");
 
-const createWorksheetXml = (sheet: XlsxSheet) => {
+const createWorksheetXml = (sheet: XlsxSheet, area: string) => {
   const columnCount = Math.max(1, sheet.columns.length);
   const lastColumn = columnName(columnCount - 1);
   const rows: string[] = [];
@@ -215,6 +216,8 @@ const createWorksheetXml = (sheet: XlsxSheet) => {
       index + 5,
       sheet.columns.map((column) => row[column.key]),
       sheet.columns.map((column) => {
+        if (column.format === "amount") return isZebra ? 12 : 11;
+        if (column.format === "datetime") return isZebra ? 15 : 14;
         if (column.type === "number") return isZebra ? 7 : 6;
         return isZebra ? 5 : 4;
       }),
@@ -230,7 +233,11 @@ const createWorksheetXml = (sheet: XlsxSheet) => {
     totalRowXml = createRow(
       totalRowNumber,
       sheet.columns.map((column) => sheet.totalRow?.[column.key]),
-      sheet.columns.map((column, index) => column.type === "number" ? 10 : index === 0 ? 9 : 8),
+      sheet.columns.map((column, index) => {
+        if (column.format === "amount") return 13;
+        if (column.type === "number") return 10;
+        return index === 0 ? 9 : 8;
+      }),
       sheet.columns.map((column) => column.type === "number" ? "number" : "text"),
       20,
     );
@@ -256,7 +263,7 @@ const createWorksheetXml = (sheet: XlsxSheet) => {
   <printOptions horizontalCentered="1"/>
   <pageMargins left="0.35" right="0.35" top="0.55" bottom="0.55" header="0.2" footer="0.25"/>
   <pageSetup paperSize="9" orientation="${orientation}" fitToWidth="1" fitToHeight="0"/>
-  <headerFooter><oddFooter>&amp;LIECS-IEDIS · Control Escolar&amp;C&amp;P / &amp;N&amp;RReporte institucional</oddFooter></headerFooter>
+  <headerFooter><oddFooter>&amp;LIECS-IEDIS · ${area}&amp;C&amp;P / &amp;N&amp;RReporte institucional</oddFooter></headerFooter>
 </worksheet>`;
 };
 
@@ -293,8 +300,8 @@ const contentTypesXml = (sheetCount: number) => `<?xml version="1.0" encoding="U
   <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
 </Types>`;
 
-const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="${XMLNS_MAIN}">
+const stylesXml = (formatted: boolean) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="${XMLNS_MAIN}">${formatted ? '<numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy hh:mm:ss"/></numFmts>' : ""}
   <fonts count="5">
     <font><sz val="10"/><color rgb="FF203047"/><name val="Aptos"/><family val="2"/></font>
     <font><b/><sz val="16"/><color rgb="FFFFFFFF"/><name val="Aptos Display"/><family val="2"/></font>
@@ -317,7 +324,7 @@ const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <border><left style="thin"><color rgb="FFC7DACB"/></left><right style="thin"><color rgb="FFC7DACB"/></right><top style="thin"><color rgb="FFC7DACB"/></top><bottom style="thin"><color rgb="FFC7DACB"/></bottom><diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="11">
+  <cellXfs count="${formatted ? 16 : 11}">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFill="1" applyFont="1"><alignment horizontal="left" vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFill="1" applyFont="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
@@ -328,26 +335,31 @@ const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <xf numFmtId="1" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="49" fontId="4" fillId="6" borderId="2" xfId="0" applyFill="1" applyFont="1" applyBorder="1"><alignment vertical="center"/></xf>
     <xf numFmtId="49" fontId="4" fillId="6" borderId="2" xfId="0" applyFill="1" applyFont="1" applyBorder="1"><alignment vertical="center"/></xf>
-    <xf numFmtId="1" fontId="4" fillId="6" borderId="2" xfId="0" applyFill="1" applyFont="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="1" fontId="4" fillId="6" borderId="2" xfId="0" applyFill="1" applyFont="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>${formatted ? `
+    <xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+    <xf numFmtId="4" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="4" fontId="4" fillId="6" borderId="2" xfId="0" applyNumberFormat="1" applyFill="1" applyFont="1" applyBorder="1"/>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+    <xf numFmtId="164" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/>` : ""}
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
   <dxfs count="0"/>
   <tableStyles count="0" defaultTableStyle="TableStyleMedium4" defaultPivotStyle="PivotStyleLight16"/>
 </styleSheet>`;
 
-const coreXml = (createdAt: Date) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+const coreXml = (createdAt: Date, area: string) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-  <dc:title>Reporte institucional de Control Escolar</dc:title>
-  <dc:subject>Control Escolar</dc:subject>
-  <dc:creator>IECS-IEDIS · Control Escolar</dc:creator>
-  <cp:lastModifiedBy>IECS-IEDIS · Control Escolar</cp:lastModifiedBy>
+  <dc:title>Reporte institucional de ${area}</dc:title>
+  <dc:subject>${area}</dc:subject>
+  <dc:creator>IECS-IEDIS · ${area}</dc:creator>
+  <cp:lastModifiedBy>IECS-IEDIS · ${area}</cp:lastModifiedBy>
   <dcterms:created xsi:type="dcterms:W3CDTF">${createdAt.toISOString()}</dcterms:created>
   <dcterms:modified xsi:type="dcterms:W3CDTF">${createdAt.toISOString()}</dcterms:modified>
 </cp:coreProperties>`;
 
-const appXml = (sheetNames: string[]) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+const appXml = (sheetNames: string[], area: string) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">
-  <Application>Aurora · Control Escolar</Application>
+  <Application>Aurora · ${area}</Application>
   <DocSecurity>0</DocSecurity>
   <ScaleCrop>false</ScaleCrop>
   <HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>${sheetNames.length}</vt:i4></vt:variant></vt:vector></HeadingPairs>
@@ -359,10 +371,11 @@ const appXml = (sheetNames: string[]) => `<?xml version="1.0" encoding="UTF-8" s
   <AppVersion>16.0300</AppVersion>
 </Properties>`;
 
-export const createXlsxWorkbook = (inputSheets: XlsxSheet[]) => {
-  const sheets = inputSheets.length ? inputSheets : [{
+export const createXlsxWorkbook = (inputSheets: XlsxSheet[], reportArea = "Control Escolar") => {
+  const area = escapeXml(reportArea);
+  const sheets: XlsxSheet[] = inputSheets.length ? inputSheets : [{
     name: "Resumen",
-    title: "Control Escolar",
+    title: reportArea,
     columns: [{ key: "mensaje", label: "Mensaje", width: 24 }],
     rows: [{ mensaje: "Sin datos para exportar" }],
   }];
@@ -371,14 +384,14 @@ export const createXlsxWorkbook = (inputSheets: XlsxSheet[]) => {
   const files = [
     { name: "[Content_Types].xml", content: contentTypesXml(sheets.length) },
     { name: "_rels/.rels", content: rootRelsXml },
-    { name: "docProps/core.xml", content: coreXml(createdAt) },
-    { name: "docProps/app.xml", content: appXml(sheetNames) },
+    { name: "docProps/core.xml", content: coreXml(createdAt, area) },
+    { name: "docProps/app.xml", content: appXml(sheetNames, area) },
     { name: "xl/workbook.xml", content: workbookXml(sheetNames) },
     { name: "xl/_rels/workbook.xml.rels", content: workbookRelsXml(sheets.length) },
-    { name: "xl/styles.xml", content: stylesXml },
+    { name: "xl/styles.xml", content: stylesXml(sheets.some(sheet => sheet.columns.some(column => column.format))) },
     ...sheets.map((sheet, index) => ({
       name: `xl/worksheets/sheet${index + 1}.xml`,
-      content: createWorksheetXml({ ...sheet, name: sheetNames[index] }),
+      content: createWorksheetXml({ ...sheet, name: sheetNames[index] }, area),
     })),
   ];
   return writeZip(files);
